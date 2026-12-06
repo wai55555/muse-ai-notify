@@ -240,7 +240,7 @@
 
     const AUTO_EVENT_STATUSES = ['approved', 'connected', 'retrying', 'waiting', 'stopped', 'disabled'];
     const AUTO_CODES = [
-      'approved', 'connected', 'invalid_scope', 'wrong_origin', 'rpc_unavailable_or_ambiguous',
+      'invalid_scope', 'wrong_origin', 'rpc_unavailable_or_ambiguous',
       'unsupported_decision', 'gateway_changed', 'authorization_expired', 'approval_not_confirmed',
       'rpc_failed', 'no_result', 'interrupted', 'no_muse_tab', 'disabled', 'busy'
     ];
@@ -250,7 +250,9 @@
       const lastEvent = source.lastEvent && typeof source.lastEvent === 'object'
         ? {
           status: AUTO_EVENT_STATUSES.indexOf(source.lastEvent.status) !== -1 ? source.lastEvent.status : 'stopped',
-          code: AUTO_CODES.indexOf(source.lastEvent.code) !== -1 ? source.lastEvent.code : 'rpc_failed',
+          code: source.lastEvent.code === null || source.lastEvent.code === undefined
+            ? null
+            : (AUTO_CODES.indexOf(source.lastEvent.code) !== -1 ? source.lastEvent.code : null),
           type: typeof source.lastEvent.type === 'string' ? source.lastEvent.type : null,
           decision: typeof source.lastEvent.decision === 'string' ? source.lastEvent.decision : null,
           at: typeof source.lastEvent.at === 'number' ? source.lastEvent.at : null
@@ -279,17 +281,17 @@
       await localSet({ [STORAGE_KEY.AUTO_APPROVE_STATE]: memory.autoApproveState });
     }
 
-    async function recordAutoApproveEvent(status, code, extra) {
+    function recordAutoApproveEvent(status, code, extra) {
       const details = extra || {};
       memory.autoApproveState.lastEvent = {
         status,
-        code,
+        code: code === undefined ? null : code,
         type: details.type || null,
         decision: details.decision || null,
         at: now()
       };
       if (status === 'approved') memory.autoApproveState.approvedTotal += 1;
-      await persistAutoApproveState();
+      // Persisting is batched at the end of the run (see runAutoApprove).
     }
 
     async function readAutoApproveSettings() {
@@ -309,7 +311,7 @@
     }
 
     function autoFailureCode(code) {
-      if (code === 'empty-result') return 'no_result';
+      if (code === 'empty-result' || code === 'no-result') return 'no_result';
       if (code === 'injection-failed' || code === 'scripting-unavailable'
         || code === 'injected-missing' || code === 'timeout') {
         return 'interrupted';
@@ -326,9 +328,9 @@
       return false;
     }
 
-    async function applyAutoDiscardable() {
+    async function applyAutoDiscardable(knownTabs) {
       if (!chromeApi.tabs || typeof chromeApi.tabs.update !== 'function') return;
-      const tabs = await tabsQuery({ url: urlPattern });
+      const tabs = Array.isArray(knownTabs) ? knownTabs : await tabsQuery({ url: urlPattern });
       const enabled = !!(memory.settings.global.autoApprove && memory.settings.global.autoApprove.enabled);
       if (enabled) {
         for (const tab of tabs) {
@@ -339,16 +341,21 @@
             memory.autoDiscardableTabs.add(tab.id);
           } catch (err) { /* ignore */ }
         }
+        await persistRotating();
         return;
       }
-      // D-5 (source behavior): while disabled, hand discarding back to Chrome.
+      // Restore only tabs this feature changed; never touch preventDiscard-owned tabs.
       for (const tab of tabs) {
+        if (!memory.autoDiscardableTabs.has(tab.id)) continue;
+        memory.autoDiscardableTabs.delete(tab.id);
         if (tab.autoDiscardable !== false) continue;
+        if (memory.undiscardableTabs[tab.id]) continue;
+        if (cfg.driving.preventDiscard) continue;
         try {
           await chromeApi.tabs.update(tab.id, { autoDiscardable: true });
         } catch (err) { /* ignore */ }
       }
-      memory.autoDiscardableTabs.clear();
+      await persistRotating();
     }
 
     async function runAutoApprove(tabId, options) {
@@ -362,6 +369,9 @@
       try {
         result = await runAutoApproveOnce(tabId, !!opts.probe, opts.reason || 'poll');
       } finally {
+        try {
+          await persistAutoApproveState();
+        } catch (err) { /* best effort */ }
         memory.autoBusy = false;
         if (memory.autoFollowUp) {
           const followUp = memory.autoFollowUp;
@@ -380,24 +390,23 @@
         if (!probe && !initial.enabled) return { ok: true, status: 'disabled' };
         const tab = await tabGet(tabId);
         if (!tab || !isMuseUrl(tab.url)) {
-          await recordAutoApproveEvent('waiting', 'wrong_origin');
+          recordAutoApproveEvent('waiting', 'wrong_origin');
           return { ok: false, code: 'wrong_origin', listFailed: true };
         }
         if (!probe) {
           memory.autoApproveState.lastRun = { at: now(), reason };
-          await persistAutoApproveState();
         }
 
         const list = await executeInMain(tabId, 'approvals', { scope: initial.scope });
         if (!list.ok) {
           const code = autoFailureCode(list.code);
-          await recordAutoApproveEvent('waiting', code);
+          recordAutoApproveEvent('waiting', code);
           return { ok: false, code, listFailed: true };
         }
         const pending = Array.isArray(list.pending) ? list.pending : [];
         if (probe) {
           const eligible = pending.filter((approval) => approval.eligible).length;
-          await recordAutoApproveEvent('connected', 'connected');
+          recordAutoApproveEvent('connected', null);
           return { ok: true, probe: { pending: pending.length, eligible }, pending };
         }
 
@@ -407,6 +416,7 @@
         const approvedIds = [];
         const resolvedIds = [];
         let approved = 0;
+        let timedOut = false;
         for (const approval of queue) {
           const latest = await readAutoApproveSettings();
           if (!latest.enabled || latest.scope !== initial.scope) {
@@ -426,7 +436,7 @@
             approved += 1;
             approvedIds.push(approval.id);
             resolvedIds.push(approval.id);
-            await recordAutoApproveEvent('approved', 'approved', {
+            recordAutoApproveEvent('approved', null, {
               type: approval.type,
               decision: decision.decision
             });
@@ -434,10 +444,14 @@
             // Vanished before the decision: neither counted nor recorded, but resolve it
             // so the stale pending entry is not notified.
             resolvedIds.push(approval.id);
+          } else if (decision && decision.code === 'timeout') {
+            // The page may have applied the decision. Do not cool down or record a
+            // failure; the next list will tell us whether it is still pending.
+            timedOut = true;
           } else {
             const code = autoFailureCode(decision && decision.code);
             memory.autoRetry.set(approval.id, now() + cfg.autoApprove.retryMs);
-            await recordAutoApproveEvent('retrying', code, { type: approval.type });
+            recordAutoApproveEvent('retrying', code, { type: approval.type });
           }
         }
         return {
@@ -446,10 +460,11 @@
           approved,
           approvedIds,
           resolvedIds,
-          pending
+          pending: timedOut ? undefined : pending,
+          unconfirmed: timedOut
         };
       } catch (err) {
-        await recordAutoApproveEvent('retrying', 'interrupted').catch(() => {});
+        recordAutoApproveEvent('retrying', 'interrupted');
         return { ok: false, code: 'interrupted' };
       }
     }
@@ -531,7 +546,8 @@
         SESSION_KEY.AGGREGATION,
         SESSION_KEY.PLAYBACK_LOG,
         SESSION_KEY.SUPPRESS_LOG,
-        SESSION_KEY.SUPPRESSED_APPROVALS
+        SESSION_KEY.SUPPRESSED_APPROVALS,
+        SESSION_KEY.AUTO_APPROVE_DISCARDABLE
       ]);
       memory.pendingByTab = values[SESSION_KEY.PENDING_BY_TAB] || {};
       memory.healthByTab = values[SESSION_KEY.HEALTH_BY_TAB] || {};
@@ -540,6 +556,8 @@
       memory.playbackLog = values[SESSION_KEY.PLAYBACK_LOG] || [];
       memory.suppressLog = values[SESSION_KEY.SUPPRESS_LOG] || [];
       memory.suppressedApprovals = values[SESSION_KEY.SUPPRESSED_APPROVALS] || {};
+      const tracked = values[SESSION_KEY.AUTO_APPROVE_DISCARDABLE];
+      memory.autoDiscardableTabs = new Set(Array.isArray(tracked) ? tracked : []);
     }
 
     async function persistRotating() {
@@ -550,6 +568,7 @@
         [SESSION_KEY.PLAYBACK_LOG]: memory.playbackLog,
         [SESSION_KEY.SUPPRESS_LOG]: memory.suppressLog,
         [SESSION_KEY.SUPPRESSED_APPROVALS]: memory.suppressedApprovals,
+        [SESSION_KEY.AUTO_APPROVE_DISCARDABLE]: Array.from(memory.autoDiscardableTabs),
         [SESSION_KEY.AGGREGATION]: serializeAggregation()
       });
     }
@@ -1673,7 +1692,7 @@
         }
       }
 
-      await applyAutoDiscardable();
+      await applyAutoDiscardable(tabs);
 
       if (cfg.driving.preventDiscard && chromeApi.tabs && typeof chromeApi.tabs.update === 'function') {
         for (const tab of tabs) {

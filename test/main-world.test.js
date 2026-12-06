@@ -545,3 +545,57 @@ test('decide reports rpc_failed when the page request throws', async () => {
   const world = makeWorld({ onRequest: () => { throw new Error('boom'); } });
   assert.deepEqual(plain(await world.call(decidePayload())), { ok: false, code: 'rpc_failed' });
 });
+
+test('allow_always accepts every allowed server scope', async () => {
+  for (const scope of ['destination', 'destination_domain', 'entity', 'connector_all_actions', 'recipient']) {
+    const options = [
+      { kind: 'allow_always', label: { kind: 'allow_always_scoped', scope } },
+      { kind: 'allow_once' }
+    ];
+    const world = makeWorld({
+      onRequest: (name) => {
+        if (name === 'egress.approvals') return pendingResponse([approvalItem({ decision_options: options })]);
+        return { approval: { approval_id: 'ap-1', status: 'approved' } };
+      }
+    });
+    const result = plain(await world.call(decidePayload({ scope: 'all' })));
+    assert.equal(result.decision, 'allow_always', scope);
+    const decide = world.provider.calls.find((call) => call.name === 'egress.approval.decide');
+    assert.equal(plain(decide.params).always_scope, scope);
+    assert.equal(plain(decide.params).allow_always_scope, scope);
+  }
+});
+
+test('an unscoped allow_always falls back to allow_once without inventing a scope', async () => {
+  const cases = [
+    [{ kind: 'allow_always' }, { kind: 'allow_once' }],
+    [{ kind: 'allow_always', label: { kind: 'allow_once', scope: 'destination' } }, { kind: 'allow_once' }],
+    [{ kind: 'allow_always', label: { kind: 'allow_always_scoped' } }, { kind: 'allow_once' }]
+  ];
+  for (const options of cases) {
+    const world = makeWorld({
+      onRequest: (name) => {
+        if (name === 'egress.approvals') return pendingResponse([approvalItem({ decision_options: options })]);
+        return { approval: { approval_id: 'ap-1', status: 'approved' } };
+      }
+    });
+    const result = plain(await world.call(decidePayload({ scope: 'all' })));
+    assert.equal(result.decision, 'allow_once');
+    const decide = world.provider.calls.find((call) => call.name === 'egress.approval.decide');
+    assert.deepEqual(plain(decide.params), { approval_id: 'ap-1', decision: 'allow_once', notification_channel: 'ui' });
+  }
+});
+
+test('a read-back failure after a decide reply is reported as rpc_failed', async () => {
+  const world = makeWorld({
+    onRequest: (name) => {
+      if (name === 'egress.approvals') return pendingResponse([approvalItem()]);
+      if (name === 'egress.approval.decide') return {};
+      if (name === 'egress.approval') throw new Error('read-back failed');
+      return {};
+    }
+  });
+  assert.deepEqual(plain(await world.call(decidePayload())), { ok: false, code: 'rpc_failed' });
+  assert.deepEqual(world.provider.calls.map((call) => call.name),
+    ['egress.approvals', 'egress.approval.decide', 'egress.approval']);
+});

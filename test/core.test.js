@@ -1071,7 +1071,7 @@ test('auto-approve lists eligible approvals, decides them, and records the resul
   assert.equal(payloads[1].scope, 'network');
   assert.equal(payloads[1].authorizedUntil, ctx.clock.value + 5000);
   assert.equal(ctx.core.memory.autoApproveState.lastEvent.status, 'approved');
-  assert.equal(ctx.core.memory.autoApproveState.lastEvent.code, 'approved');
+  assert.equal(ctx.core.memory.autoApproveState.lastEvent.code, null);
   assert.equal(ctx.core.memory.autoApproveState.lastEvent.type, 'network');
   assert.equal(ctx.core.memory.autoApproveState.lastEvent.decision, 'allow_once');
   assert.equal(ctx.core.memory.autoApproveState.approvedTotal, 1);
@@ -1104,7 +1104,7 @@ test('auto-approve cools failed approvals down for 60 seconds and retries later'
   });
   const first = await ctx.core.runAutoApprove(1, { reason: 'push' });
   assert.equal(first.approved, 1);
-  assert.equal(ctx.core.memory.autoApproveState.lastEvent.code, 'approved');
+  assert.equal(ctx.core.memory.autoApproveState.lastEvent.code, null);
   const second = await ctx.core.runAutoApprove(1, { reason: 'push' });
   assert.equal(second.approved, 1, 'the failed approval is skipped during cooldown');
   const decidePayloads = ctx.fake.created.injected
@@ -1176,6 +1176,7 @@ test('auto-approve serializes runs and schedules exactly one follow-up', async (
     local: { settings: autoSettings(true) },
     scriptResults: [
       { ok: true, pending: [] },
+      { ok: true, route: 'rpc', targetKeyHash: 'abc', subscribed: [], connectionState: 'connected' },
       { ok: true, pending: [] },
       { ok: false, code: 'task-request-missing' }
     ]
@@ -1193,13 +1194,17 @@ test('auto-approve serializes runs and schedules exactly one follow-up', async (
   const running = ctx.core.runAutoApprove(1, { reason: 'push' });
   await new Promise((resolve) => setTimeout(resolve, 5));
   const busy = await ctx.core.runAutoApprove(1, { reason: 'push' });
+  const busyAgain = await ctx.core.runAutoApprove(1, { reason: 'push' });
   assert.deepEqual(plain(busy), { ok: false, code: 'busy' });
+  assert.deepEqual(plain(busyAgain), { ok: false, code: 'busy' });
   release();
   const result = await running;
   assert.equal(result.ok, true);
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  // The follow-up is a full rpcTick: init, approvals, tasks.
-  assert.ok(ctx.fake.created.injected.length >= 4);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const ops = ctx.fake.created.injected.map((entry) => entry.args[0].op);
+  assert.equal(ops.filter((op) => op === 'init').length, 1, 'exactly one follow-up run');
+  assert.equal(ops.filter((op) => op === 'approvals').length, 2, 'initial list plus follow-up list');
+  assert.equal(ops.filter((op) => op === 'tasks').length, 1, 'follow-up scan runs once');
 });
 
 test('a successful auto-approval suppresses approval notifications and clears state', async () => {
@@ -1335,4 +1340,124 @@ test('auto-approve never writes the enabled setting and persists only run state'
   assert.deepEqual(Object.keys(stored.autoApproveState).sort(), ['approvedTotal', 'lastEvent', 'lastRun']);
   assert.equal(stored.autoApproveState.lastRun.reason, 'poll');
   assert.equal(stored.autoApproveState.approvedTotal, 0);
+});
+
+test('auto-approve restores only the tabs it changed and preserves preventDiscard', async () => {
+  const ctx = setup({
+    config: { driving: { preventDiscard: true } },
+    tabs: [{ id: 1, url: 'https://muse.ai/c/' + CONV, active: true, windowId: 1, lastAccessed: 100, autoDiscardable: true }],
+    local: { settings: autoSettings(true) }
+  });
+  ctx.tabSnapshots[1] = snapshot({});
+  await ctx.scan();
+  assert.equal(ctx.fake.tabs[0].autoDiscardable, false);
+  await ctx.core.handleMessage({ type: 'popup-set-settings', settings: autoSettings(false) }, {});
+  assert.equal(ctx.fake.tabs[0].autoDiscardable, false, 'preventDiscard-owned tab stays protected');
+});
+
+test('auto-approve never restores a false flag it did not set', async () => {
+  const ctx = setup({
+    tabs: [{ id: 1, url: 'https://muse.ai/c/' + CONV, active: true, windowId: 1, lastAccessed: 100, autoDiscardable: false }],
+    local: { settings: autoSettings(false) }
+  });
+  ctx.tabSnapshots[1] = snapshot({});
+  await ctx.scan();
+  assert.equal(ctx.fake.tabs[0].autoDiscardable, false, 'an externally protected tab is left alone');
+});
+
+test('a decide timeout is not cooled down and is confirmed by the next list', async () => {
+  const ctx = setup({
+    local: { settings: autoSettings(true) },
+    scriptResults: [
+      { ok: true, pending: [{ id: 'a', type: 'network', eligible: true }] },
+      { ok: false, code: 'timeout' },
+      { ok: true, pending: [{ id: 'a', type: 'network', eligible: true }] },
+      { ok: true, status: 'approved', decision: 'allow_once' }
+    ]
+  });
+  const first = await ctx.core.runAutoApprove(1, { reason: 'push' });
+  assert.equal(first.ok, true);
+  assert.equal(first.unconfirmed, true);
+  assert.equal(first.pending, undefined);
+  assert.equal(ctx.core.memory.autoRetry.size, 0, 'a timeout does not start the cooldown');
+  const second = await ctx.core.runAutoApprove(1, { reason: 'push' });
+  assert.equal(second.approved, 1);
+  const decides = ctx.fake.created.injected
+    .map((entry) => entry.args[0])
+    .filter((payload) => payload.op === 'decide-approval')
+    .map((payload) => payload.approvalId);
+  assert.deepEqual(decides, ['a', 'a'], 'the timed-out approval is retried on the next run');
+});
+
+test('auto-approve list failures record the mapped code', async () => {
+  const empty = setup({ local: { settings: autoSettings(true) } });
+  const noResult = await empty.core.runAutoApprove(1, { reason: 'push' });
+  assert.equal(noResult.code, 'no_result');
+  assert.equal(empty.core.memory.autoApproveState.lastEvent.status, 'waiting');
+  assert.equal(empty.core.memory.autoApproveState.lastEvent.code, 'no_result');
+
+  const injected = setup({
+    local: { settings: autoSettings(true) },
+    scriptResults: [{ ok: false, code: 'injection-failed' }]
+  });
+  const failed = await injected.core.runAutoApprove(1, { reason: 'push' });
+  assert.equal(failed.code, 'interrupted');
+  assert.equal(injected.core.memory.autoApproveState.lastEvent.code, 'interrupted');
+
+  const wrong = setup({
+    tabs: [{ id: 1, url: 'https://example.com/', active: true, windowId: 1 }],
+    local: { settings: autoSettings(true) }
+  });
+  const wrongResult = await wrong.core.runAutoApprove(1, { reason: 'push' });
+  assert.equal(wrongResult.code, 'wrong_origin');
+  assert.equal(wrong.core.memory.autoApproveState.lastEvent.code, 'wrong_origin');
+  assert.equal(wrong.fake.created.injected.length, 0);
+});
+
+test('auto-approve probe reports no_muse_tab and tries the next tab after a failure', async () => {
+  const none = setup({ tabs: [], local: { settings: autoSettings(false) } });
+  assert.deepEqual(plain(await none.core.probeAutoApprove()), { ok: false, code: 'no_muse_tab' });
+  assert.equal(none.fake.created.injected.length, 0);
+
+  const ctx = setup({
+    tabs: [
+      { id: 1, url: 'https://muse.ai/a', active: true, windowId: 1 },
+      { id: 2, url: 'https://muse.ai/b', active: false, windowId: 1 }
+    ],
+    local: { settings: autoSettings(false) },
+    scriptResults: [
+      { ok: false, code: 'rpc_unavailable_or_ambiguous' },
+      { ok: true, pending: [{ id: 'a', type: 'network', eligible: true }] }
+    ]
+  });
+  const result = await ctx.core.probeAutoApprove();
+  assert.equal(result.ok, true);
+  assert.deepEqual(plain(result.probe), { pending: 1, eligible: 1 });
+  assert.deepEqual(ctx.fake.created.injected.map((entry) => entry.target.tabId), [1, 2]);
+});
+
+test('auto-approve discard tracking survives a service-worker restart', async () => {
+  const ctx = setup({
+    tabs: [{ id: 1, url: 'https://muse.ai/c/' + CONV, active: true, windowId: 1, lastAccessed: 100, autoDiscardable: true }],
+    local: { settings: autoSettings(true) }
+  });
+  ctx.tabSnapshots[1] = snapshot({});
+  await ctx.scan();
+  assert.equal(ctx.fake.tabs[0].autoDiscardable, false);
+  assert.equal(ctx.fake.storage.session._data().autoApproveDiscardableTabs.join(','), '1');
+
+  // Simulate a worker restart with the switch now off.
+  await ctx.fake.storage.local.set({ settings: autoSettings(false) });
+  const sandbox = createSandbox({ files: BG_FILES, chrome: ctx.fake.chrome, lang: 'ja' });
+  const runtime2 = sandbox.Muse.core.createRuntime({
+    chrome: ctx.fake.chrome,
+    config: ctx.config,
+    now: () => ctx.clock.value,
+    lang: 'ja',
+    audio: { async play(job) { return { ok: true, reason: 'ok', at: 0, soundId: job.soundId, kind: job.kind }; } }
+  });
+  await runtime2.init();
+  assert.equal(runtime2.memory.autoDiscardableTabs.has(1), true);
+  await runtime2.scan('restart');
+  assert.equal(ctx.fake.tabs[0].autoDiscardable, true);
 });

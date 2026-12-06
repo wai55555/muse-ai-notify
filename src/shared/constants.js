@@ -118,6 +118,7 @@
     PLAYBACK_LOG: 'playbackLog',
     SUPPRESS_LOG: 'suppressLog',
     SUPPRESSED_APPROVALS: 'suppressedApprovals',
+    AUTO_APPROVE_DISCARDABLE: 'autoApproveDiscardableTabs',
     LEADER: 'leaderStamp'
   });
 
