@@ -242,7 +242,7 @@
     const AUTO_CODES = [
       'invalid_scope', 'wrong_origin', 'rpc_unavailable_or_ambiguous',
       'unsupported_decision', 'gateway_changed', 'authorization_expired', 'approval_not_confirmed',
-      'rpc_failed', 'no_result', 'interrupted', 'no_muse_tab', 'disabled', 'busy'
+      'rpc_failed', 'no_result', 'interrupted', 'no_muse_tab', 'disabled', 'busy', 'run_deadline'
     ];
 
     function normalizeAutoApproveState(raw) {
@@ -417,10 +417,18 @@
         const resolvedIds = [];
         let approved = 0;
         let timedOut = false;
-        for (const approval of queue) {
+        let deferred = 0;
+        const deadline = now() + cfg.autoApprove.runDeadlineMs;
+        for (let index = 0; index < queue.length; index += 1) {
+          const approval = queue[index];
           const latest = await readAutoApproveSettings();
           if (!latest.enabled || latest.scope !== initial.scope) {
             return { ok: true, status: 'disabled', approved, approvedIds, resolvedIds, pending };
+          }
+          if (now() >= deadline) {
+            deferred = queue.length - index;
+            recordAutoApproveEvent('retrying', 'run_deadline');
+            break;
           }
           let decision;
           try {
@@ -461,7 +469,8 @@
           approvedIds,
           resolvedIds,
           pending: timedOut ? undefined : pending,
-          unconfirmed: timedOut
+          unconfirmed: timedOut,
+          deferred
         };
       } catch (err) {
         recordAutoApproveEvent('retrying', 'interrupted');

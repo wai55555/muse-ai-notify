@@ -87,7 +87,7 @@
 2. Provider を再特定する（既存の特定手順）。取れなければ `rpc_unavailable_or_ambiguous`
 3. `egress.approvals` を再照会し、対象 `approvalId` が pending に残っているか確認する。無ければ `no_longer_pending`
 4. §4.3 で decision を組み立てる。組み立てられなければ `unsupported_decision`
-5. 送信直前に Provider を再特定し、targetKey が手順2と同一でなければ `gateway_changed`
+5. 送信直前に Provider を再特定し、targetKey が手順2と同一でなければ `gateway_changed`。実装では安全側の追加条件として、手順2で取得した `sendRequest` と同一の関数であることも確認し、異なれば `gateway_changed` とする
 6. `authorizedUntil` を過ぎていれば `authorization_expired`（認可の有効期間は発行から5秒。コピー元の `AUTHORIZATION_MS`）
 7. `egress.approval.decide` を送る。引数は `approval_id`、decision 一式、`notification_channel: 'ui'`。`reason` / `expires_at_ms` は付けない
 8. 成功判定は、decide の応答または確認用 `egress.approval` 照会で、同一 id の `status === 'approved'` が明示された場合のみ。pending から消えただけでは成功としない。確認できなければ `approval_not_confirmed`
@@ -119,15 +119,21 @@
 1. 設定を読む。自動承認が無効なら即終了する（probe 用途を除く）
 2. 対象タブで承認一覧を取得し、対象（eligible）のみをキューにする。eligible の判定はページ側 §4.3 と同一基準で、SW 側は一覧取得時にページが付けた eligible フラグを使う
 3. 失敗クールダウン中（§5.3）の id はキューから外す
-4. **1件ごとに送信直前に設定を再読込する**。無効化されていた、または scope がラン開始時から変わっていたら、その場でランを打ち切る
+4. **1件ごとに送信直前に設定を再読込する**。無効化されていた、または scope がラン開始時から変わっていたら、その場でランを打ち切る。あわせてラン開始から60秒を超えていれば、残りを送信せず終了する（§5.4）
 5. `decide-approval` を呼び、`approved` の件数を数える
 6. 結果を §6.2 の lastEvent へ記録する
 
 ### 5.3 失敗時の扱い
 
-- REQ-A5.4：送信に失敗した、または確認できなかった承認は、60秒間は再送しない（コピー元の `RETRY_MS`。クールダウンは SW メモリ上で保持し、永続化しない）
+- REQ-A5.4：送信に失敗した、または確認できなかった承認は、60秒間は再送しない（コピー元の `RETRY_MS`。クールダウンは SW メモリ上で保持し、永続化しない）。ただし、ページ呼び出しが15秒でタイムアウトした場合は、ページ側で決定が適用された可能性があるため失敗扱いにせず、次回の一覧取得で pending の有無を確認する
 - REQ-A5.5：失敗しても自動承認を勝手に無効化しない。失敗は記録して次回ランで再試行する（コピー元の不変条件1）
-- REQ-A5.6：自動承認が有効な間、muse.ai タブへ `autoDiscardable: false` を設定する（D-5）。無効化・タブ消滅時に追随する
+- REQ-A5.6：自動承認が有効な間、muse.ai タブへ `autoDiscardable: false` を設定する（D-5）。無効化・タブ消滅時に追随する。無効化時に戻すのは本機能が設定したタブだけとし、`preventDiscard` など他の機能が所有するタブは変更しない。追跡は session storage に保持し、Service Worker の再起動後も継続する
+
+### 5.4 1ランの時間上限
+
+- REQ-A5.7：ラン開始から60秒を上限とする。次の承認を送信する前に超過を確認し、超過時は残りを pending のまま次回ランへ繰り越す
+- 繰り越し分は失敗扱いにせず、クールダウンしない。即時の追随ランは予約せず、次回のトリガまたは30秒スキャンに任せる
+- この終了は `lastEvent` に status `retrying`、code `run_deadline` として記録する
 
 ## 6. 設定と記録
 
@@ -157,6 +163,7 @@ autoApproveState: {
 }
 ```
 
+- `lastEvent.code` は失敗コードだけを持ち、成功時は `null` とする
 - REQ-A6.3：記録するのはコード・type・decision 名・時刻だけとする。承認の payload、宛先、会話内容は記録しない（v1 REQ-0.7 を維持）
 - REQ-A6.4：履歴の一覧（活動ログ）は本版では持たない。popup に出すのは直近1件と累計件数までとする
 
@@ -184,13 +191,13 @@ autoApproveState: {
 
 ページ側・SW 側を通して次のコードを使い、popup と診断ではコードごとに文面を引く。生の例外文や RPC 応答本文をそのまま表示・記録しない。
 
-`invalid_scope` / `wrong_origin` / `rpc_unavailable_or_ambiguous` / `unsupported_decision` / `gateway_changed` / `authorization_expired` / `approval_not_confirmed` / `rpc_failed` / `no_result` / `interrupted` / `no_muse_tab` / `disabled` / `busy`
+`invalid_scope` / `wrong_origin` / `rpc_unavailable_or_ambiguous` / `unsupported_decision` / `gateway_changed` / `authorization_expired` / `approval_not_confirmed` / `rpc_failed` / `no_result` / `interrupted` / `no_muse_tab` / `disabled` / `busy` / `run_deadline`
 
 ## 10. テスト
 
 - REQ-A10.1：既存のテスト実行（`npm test`、`node --test`）に乗せる。追加の対象は次のとおり
-  - ページ側：decision 組み立ての全分岐（scope 制限、許可リスト外 scope の `allow_always` を選ばない、期限切れ、決済系の常時除外、未知 type の除外）、送信直前の targetKey 再確認、認可期限切れ、成功判定（消滅だけでは成功にしない）
-  - SW 側：設定の送信直前再読込による打ち切り、クールダウン60秒、ラン直列化と追随1回、最大20件、無効時は一覧取得すらしないこと
+  - ページ側：decision 組み立ての全分岐（scope 制限、許可リスト外 scope の `allow_always` を選ばない、期限切れ、決済系の常時除外、未知 type の除外）、送信直前の targetKey と sendRequest の再確認、認可期限切れ、成功判定（消滅だけでは成功にしない）
+  - SW 側：設定の送信直前再読込による打ち切り、クールダウン60秒、ラン直列化と追随1回、最大20件、1ランの60秒上限と繰り越し、無効時は一覧取得すらしないこと
   - 設定：スキーマ version 3 への移行、壊れた値の normalize（scope の不正値は `network` へ倒す）
   - manifest：権限集合が現行と完全一致すること（追加が無いことの担保）
 - REQ-A10.2：コピー元のテストが固定している不変条件（§0・§4・§5 の各条件）は、対応するテストが本 repo 側にも存在することを確認してから完了とする
@@ -208,7 +215,7 @@ autoApproveState: {
 
 ## 12. 未決事項
 
-- U-A1：`allow_always` の扱い。本書ではコピー元どおり「サーバ提示＋許可リスト内 scope なら自動で選ぶ」とした。初回は `allow_once` のみに倒す案もあり、実機確認 §11-1 の結果で再判断する
+- U-A1：`allow_always` の扱い。本書ではコピー元どおり「サーバ提示＋許可リスト内 scope なら自動で選ぶ」とし、現時点はこの案を維持する（利用者判断）。初回は `allow_once` のみに倒す案もあり、実機確認 §11-1 の結果で再判断する
 - U-A2：D-1 の決済系除外を、将来 scope の3値目（決済込み）を設けて解禁するか。本版では持たない
 - U-A3：有効中の常時表示の具体形（バッジ色・popup バナー等）
 - U-A4：ストア再提出の要否と時期。機能追加のため説明文・プライバシー表記の変更を伴い、提出する場合は v1.0.2 の審査結果を待つかどうかを含めて判断する

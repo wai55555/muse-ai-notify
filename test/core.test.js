@@ -1461,3 +1461,53 @@ test('auto-approve discard tracking survives a service-worker restart', async ()
   await runtime2.scan('restart');
   assert.equal(ctx.fake.tabs[0].autoDiscardable, true);
 });
+
+test('auto-approve stops at its run deadline and defers the rest', async () => {
+  const ctx = setup({
+    local: { settings: autoSettings(true) },
+    scriptResults: [
+      { ok: true, pending: [
+        { id: 'a', type: 'network', eligible: true },
+        { id: 'b', type: 'network', eligible: true },
+        { id: 'c', type: 'network', eligible: true }
+      ] },
+      { ok: true, status: 'approved', decision: 'allow_once' },
+      { ok: true, pending: [
+        { id: 'b', type: 'network', eligible: true },
+        { id: 'c', type: 'network', eligible: true }
+      ] },
+      { ok: true, status: 'approved', decision: 'allow_once' }
+    ]
+  });
+  const original = ctx.fake.chrome.scripting.executeScript;
+  ctx.fake.chrome.scripting.executeScript = async (injection) => {
+    const payload = injection.args && injection.args[0];
+    const result = await original(injection);
+    if (payload && payload.op === 'decide-approval') ctx.clock.value += 61000;
+    return result;
+  };
+
+  const first = await ctx.core.runAutoApprove(1, { reason: 'push' });
+  assert.equal(first.approved, 1);
+  assert.equal(first.deferred, 2);
+  assert.equal(ctx.core.memory.autoApproveState.lastEvent.code, 'run_deadline');
+  assert.equal(ctx.core.memory.autoRetry.size, 0, 'deferred approvals are not cooled down');
+  assert.deepEqual(
+    ctx.fake.created.injected
+      .map((entry) => entry.args[0])
+      .filter((payload) => payload.op === 'decide-approval')
+      .map((payload) => payload.approvalId),
+    ['a']
+  );
+
+  const second = await ctx.core.runAutoApprove(1, { reason: 'push' });
+  assert.equal(second.approved, 1);
+  assert.equal(second.deferred, 1);
+  assert.deepEqual(
+    ctx.fake.created.injected
+      .map((entry) => entry.args[0])
+      .filter((payload) => payload.op === 'decide-approval')
+      .map((payload) => payload.approvalId),
+    ['a', 'b']
+  );
+});

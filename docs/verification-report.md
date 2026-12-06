@@ -7,8 +7,8 @@
 
 ```
 $ npm test
-# tests 205
-# pass 205
+# tests 206
+# pass 206
 # fail 0
 ```
 
@@ -32,7 +32,7 @@ $ npm test
 
 ```
 $ npm run test:coverage
-# all files | 92.13 | 76.84 | 88.95 |
+# all files | 92.17 | 76.90 | 89.04 |
 ```
 
 （行 / 分岐 / 関数）。MAIN world 関数は「関数本体だけを隔離した文脈」でも評価しており、
@@ -122,14 +122,15 @@ document を `test/fixtures/muse-page.html` に差し替えて主要経路を実
   popup の明示操作とリスク確認を経た場合だけ。
 - **ページ側**: `decide-approval` を追加。対象の承認だけを、サーバ提示の decision と
   許可リスト内の `allow_always` scope で決定。決済系 3 種は常に対象外（D-1）。
-  targetKey の送信直前再確認、認可 5 秒、`status === 'approved'` の明示確認
+  targetKey と sendRequest の送信直前再確認、認可 5 秒、`status === 'approved'` の明示確認
   （消滅だけでは成功にしない）、全 RPC への `expectedTargetKey`。
 - **SW 側**: 承認一覧→eligible のみ最大 20 件→1 件ごとの設定再読込→decide。
-  60 秒クールダウン、ラン直列化＋追随 1 回、probe、`autoDiscardable:false` の
-  有効時のみ適用（D-5）、discarded タブのスキップ（D-2）。
+  60 秒クールダウン（タイムアウトは次回一覧で確認）、ラン直列化＋追随 1 回、
+  1 ラン 60 秒上限と繰り越し、probe、`autoDiscardable:false` の有効時のみ適用（D-5）、
+  discarded タブのスキップ（D-2）。
 - **通知**: 自動承認成功は silent に状態機械へ追加→`approval-removed` として解決し、
   音・バルーンを出さない。失敗・対象外は通常通知。DOM フォールバックは対象外。
-- **テスト**: 163 → **205**（+42）。ページ決定の全分岐、targetKey、readback、認可期限、
+- **テスト**: 163 → **206**（+43）。ページ決定の全分岐、targetKey と sendRequest、readback、認可期限、
   SW の再読込・クールダウン・直列化・最大件数・無効時非実行、設定 v3、manifest 権限。
 - **実機確認**（§11）は未実施。`docs/manual-tests.md` の I-1〜I-6 を「未確認」として記録。
 - **U-A の決定**: U-A1 は現行案（allow_always）／U-A2 は 2 値維持。U-A3 は推奨 A

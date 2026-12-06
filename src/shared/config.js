@@ -131,6 +131,7 @@
 
     autoApprove: {
       retryMs: 60000,
+      runDeadlineMs: 60000,
       maxPerRun: 20,
       authorizationMs: 5000,
       defaultScope: 'network'

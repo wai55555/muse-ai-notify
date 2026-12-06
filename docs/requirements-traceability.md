@@ -196,7 +196,7 @@
 
 | REQ | 実装 | 検証 | 状態 |
 |---|---|---|---|
-| 10.1 | fake-chrome／fake-dom（`test/harness.js`）。状態機械・dedupe・集約・前面判定を対象 | `test/*.test.js`（205 テスト）, `npm run test:coverage` | 実装済 |
+| 10.1 | fake-chrome／fake-dom（`test/harness.js`）。状態機械・dedupe・集約・前面判定を対象 | `test/*.test.js`（206 テスト）, `npm run test:coverage` | 実装済 |
 | 10.2 | manifest 権限の完全一致 | `manifest.test.js` | 実装済 |
 | 10.3 | DOM フィクスチャでセレクタを検証（ロジックと分離） | `test/fixtures/muse-dom.js`, `dom-utils.test.js` | 実装済 |
 | 10.4 | MAIN world 関数の自己完結（クロージャ・import・require なし）を静的＋隔離実行で検証 | `main-world.test.js` | 実装済 |
