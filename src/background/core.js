@@ -49,6 +49,11 @@
       tabVisual: {},
       rpcTaskRunningSince: {},
       undiscardableTabs: {},
+      autoApproveState: { lastEvent: null, lastRun: null, approvedTotal: 0 },
+      autoRetry: new Map(),
+      autoBusy: false,
+      autoFollowUp: null,
+      autoDiscardableTabs: new Set(),
       initialized: false
     };
 
@@ -213,11 +218,253 @@
     }
 
     async function saveSettings(next) {
+      const beforeEnabled = memory.settings.global.autoApprove
+        ? memory.settings.global.autoApprove.enabled : false;
       memory.settings = Muse.settings.normalize(next);
       await localSet({ [STORAGE_KEY.SETTINGS]: memory.settings });
       scheduleMuteExpiry();
+      const afterEnabled = memory.settings.global.autoApprove.enabled;
+      if (beforeEnabled !== afterEnabled) {
+        await applyAutoDiscardable();
+        if (afterEnabled) await scan('auto-approve');
+      }
       await refreshUi();
       return memory.settings;
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Auto-approve (v1.1). Adapted from Tompes/muse-auto-approve,        */
+    /* MIT, Copyright (c) 2026 Tompes, commit 3b43ba8.                     */
+    /* See THIRD_PARTY_NOTICES.md for the full notice.                     */
+    /* ------------------------------------------------------------------ */
+
+    const AUTO_EVENT_STATUSES = ['approved', 'connected', 'retrying', 'waiting', 'stopped', 'disabled'];
+    const AUTO_CODES = [
+      'approved', 'connected', 'invalid_scope', 'wrong_origin', 'rpc_unavailable_or_ambiguous',
+      'unsupported_decision', 'gateway_changed', 'authorization_expired', 'approval_not_confirmed',
+      'rpc_failed', 'no_result', 'interrupted', 'no_muse_tab', 'disabled', 'busy'
+    ];
+
+    function normalizeAutoApproveState(raw) {
+      const source = raw && typeof raw === 'object' ? raw : {};
+      const lastEvent = source.lastEvent && typeof source.lastEvent === 'object'
+        ? {
+          status: AUTO_EVENT_STATUSES.indexOf(source.lastEvent.status) !== -1 ? source.lastEvent.status : 'stopped',
+          code: AUTO_CODES.indexOf(source.lastEvent.code) !== -1 ? source.lastEvent.code : 'rpc_failed',
+          type: typeof source.lastEvent.type === 'string' ? source.lastEvent.type : null,
+          decision: typeof source.lastEvent.decision === 'string' ? source.lastEvent.decision : null,
+          at: typeof source.lastEvent.at === 'number' ? source.lastEvent.at : null
+        }
+        : null;
+      const lastRun = source.lastRun && typeof source.lastRun === 'object'
+        ? {
+          at: typeof source.lastRun.at === 'number' ? source.lastRun.at : null,
+          reason: typeof source.lastRun.reason === 'string' ? source.lastRun.reason : null
+        }
+        : null;
+      return {
+        lastEvent,
+        lastRun,
+        approvedTotal: Number.isFinite(source.approvedTotal) && source.approvedTotal >= 0
+          ? Math.floor(source.approvedTotal) : 0
+      };
+    }
+
+    async function loadAutoApproveState() {
+      const values = await localGet(STORAGE_KEY.AUTO_APPROVE_STATE);
+      memory.autoApproveState = normalizeAutoApproveState(values && values[STORAGE_KEY.AUTO_APPROVE_STATE]);
+    }
+
+    async function persistAutoApproveState() {
+      await localSet({ [STORAGE_KEY.AUTO_APPROVE_STATE]: memory.autoApproveState });
+    }
+
+    async function recordAutoApproveEvent(status, code, extra) {
+      const details = extra || {};
+      memory.autoApproveState.lastEvent = {
+        status,
+        code,
+        type: details.type || null,
+        decision: details.decision || null,
+        at: now()
+      };
+      if (status === 'approved') memory.autoApproveState.approvedTotal += 1;
+      await persistAutoApproveState();
+    }
+
+    async function readAutoApproveSettings() {
+      const values = await localGet(STORAGE_KEY.SETTINGS);
+      const settings = Muse.settings.normalize(values && values[STORAGE_KEY.SETTINGS]);
+      return {
+        enabled: settings.global.autoApprove.enabled === true,
+        scope: settings.global.autoApprove.scope === 'all' ? 'all' : 'network'
+      };
+    }
+
+    function autoReason(reason) {
+      if (reason === 'push') return 'push';
+      if (reason === 'scan' || reason === 'alarm' || reason === 'tab-updated' || reason === 'installed'
+        || reason === 'startup') return 'alarm';
+      return 'poll';
+    }
+
+    function autoFailureCode(code) {
+      if (code === 'empty-result') return 'no_result';
+      if (code === 'injection-failed' || code === 'scripting-unavailable'
+        || code === 'injected-missing' || code === 'timeout') {
+        return 'interrupted';
+      }
+      if (code === 'rpc-failed') return 'rpc_failed';
+      return AUTO_CODES.indexOf(code) !== -1 ? code : 'rpc_failed';
+    }
+
+    function autoCoolingDown(id) {
+      const until = memory.autoRetry.get(id);
+      if (until === undefined) return false;
+      if (until > now()) return true;
+      memory.autoRetry.delete(id);
+      return false;
+    }
+
+    async function applyAutoDiscardable() {
+      if (!chromeApi.tabs || typeof chromeApi.tabs.update !== 'function') return;
+      const tabs = await tabsQuery({ url: urlPattern });
+      const enabled = !!(memory.settings.global.autoApprove && memory.settings.global.autoApprove.enabled);
+      if (enabled) {
+        for (const tab of tabs) {
+          if (tab.discarded) continue;
+          if (tab.autoDiscardable === false) continue;
+          try {
+            await chromeApi.tabs.update(tab.id, { autoDiscardable: false });
+            memory.autoDiscardableTabs.add(tab.id);
+          } catch (err) { /* ignore */ }
+        }
+        return;
+      }
+      // D-5 (source behavior): while disabled, hand discarding back to Chrome.
+      for (const tab of tabs) {
+        if (tab.autoDiscardable !== false) continue;
+        try {
+          await chromeApi.tabs.update(tab.id, { autoDiscardable: true });
+        } catch (err) { /* ignore */ }
+      }
+      memory.autoDiscardableTabs.clear();
+    }
+
+    async function runAutoApprove(tabId, options) {
+      const opts = options || {};
+      if (memory.autoBusy) {
+        if (!opts.probe) memory.autoFollowUp = { tabId };
+        return { ok: false, code: 'busy' };
+      }
+      memory.autoBusy = true;
+      let result;
+      try {
+        result = await runAutoApproveOnce(tabId, !!opts.probe, opts.reason || 'poll');
+      } finally {
+        memory.autoBusy = false;
+        if (memory.autoFollowUp) {
+          const followUp = memory.autoFollowUp;
+          memory.autoFollowUp = null;
+          setTimeout(() => {
+            rpcTick(followUp.tabId, 'push').catch(safeDivergence);
+          }, 0);
+        }
+      }
+      return result;
+    }
+
+    async function runAutoApproveOnce(tabId, probe, reason) {
+      try {
+        const initial = await readAutoApproveSettings();
+        if (!probe && !initial.enabled) return { ok: true, status: 'disabled' };
+        const tab = await tabGet(tabId);
+        if (!tab || !isMuseUrl(tab.url)) {
+          await recordAutoApproveEvent('waiting', 'wrong_origin');
+          return { ok: false, code: 'wrong_origin', listFailed: true };
+        }
+        if (!probe) {
+          memory.autoApproveState.lastRun = { at: now(), reason };
+          await persistAutoApproveState();
+        }
+
+        const list = await executeInMain(tabId, 'approvals', { scope: initial.scope });
+        if (!list.ok) {
+          const code = autoFailureCode(list.code);
+          await recordAutoApproveEvent('waiting', code);
+          return { ok: false, code, listFailed: true };
+        }
+        const pending = Array.isArray(list.pending) ? list.pending : [];
+        if (probe) {
+          const eligible = pending.filter((approval) => approval.eligible).length;
+          await recordAutoApproveEvent('connected', 'connected');
+          return { ok: true, probe: { pending: pending.length, eligible }, pending };
+        }
+
+        const queue = pending
+          .filter((approval) => approval.eligible && !autoCoolingDown(approval.id))
+          .slice(0, cfg.autoApprove.maxPerRun);
+        const approvedIds = [];
+        const resolvedIds = [];
+        let approved = 0;
+        for (const approval of queue) {
+          const latest = await readAutoApproveSettings();
+          if (!latest.enabled || latest.scope !== initial.scope) {
+            return { ok: true, status: 'disabled', approved, approvedIds, resolvedIds, pending };
+          }
+          let decision;
+          try {
+            decision = await executeInMain(tabId, 'decide-approval', {
+              approvalId: approval.id,
+              scope: latest.scope,
+              authorizedUntil: now() + cfg.autoApprove.authorizationMs
+            });
+          } catch (err) {
+            decision = { ok: false, code: 'interrupted' };
+          }
+          if (decision && decision.ok && decision.status === 'approved') {
+            approved += 1;
+            approvedIds.push(approval.id);
+            resolvedIds.push(approval.id);
+            await recordAutoApproveEvent('approved', 'approved', {
+              type: approval.type,
+              decision: decision.decision
+            });
+          } else if (decision && decision.ok && decision.status === 'no_longer_pending') {
+            // Vanished before the decision: neither counted nor recorded, but resolve it
+            // so the stale pending entry is not notified.
+            resolvedIds.push(approval.id);
+          } else {
+            const code = autoFailureCode(decision && decision.code);
+            memory.autoRetry.set(approval.id, now() + cfg.autoApprove.retryMs);
+            await recordAutoApproveEvent('retrying', code, { type: approval.type });
+          }
+        }
+        return {
+          ok: true,
+          status: queue.length ? 'processed' : 'idle',
+          approved,
+          approvedIds,
+          resolvedIds,
+          pending
+        };
+      } catch (err) {
+        await recordAutoApproveEvent('retrying', 'interrupted').catch(() => {});
+        return { ok: false, code: 'interrupted' };
+      }
+    }
+
+    async function probeAutoApprove() {
+      const tabs = (await tabsQuery({ url: urlPattern }))
+        .filter((tab) => isMuseUrl(tab.url))
+        .sort((a, b) => Number(b.active) - Number(a.active));
+      if (tabs.length === 0) return { ok: false, code: 'no_muse_tab' };
+      let result = null;
+      for (const tab of tabs) {
+        result = await runAutoApprove(tab.id, { probe: true });
+        if (result.ok) return result;
+      }
+      return result || { ok: false, code: 'no_muse_tab' };
     }
 
     async function loadJournal() {
@@ -332,6 +579,7 @@
       await loadSettings();
       await loadJournal();
       await loadSessionState();
+      await loadAutoApproveState();
       memory.initialized = true;
       scheduleMuteExpiry();
       flushStaleAggregations();
@@ -972,8 +1220,8 @@
     /* ------------------------------------------------------------------ */
     /* ------------------------------------------------------------------ */
 
-    function buildRpcPayload(op, expectedHash) {
-      return {
+    function buildRpcPayload(op, expectedHash, extra) {
+      const payload = {
         op,
         selectors: {
           chatMessagesAnchor: Muse.selectors.chatMessagesAnchor,
@@ -989,35 +1237,49 @@
         timeoutMs: cfg.driving.injectionTimeoutMs,
         expectedTargetKeyHash: expectedHash || null
       };
+      return Object.assign(payload, extra || {});
     }
 
-    async function executeInMain(tabId, op) {
+    async function executeInMain(tabId, op, extra) {
       if (!chromeApi.scripting || typeof chromeApi.scripting.executeScript !== 'function') {
         return { ok: false, code: 'scripting-unavailable' };
       }
       const state = memory.rpcState[tabId] || {};
-      const payload = buildRpcPayload(op, state.targetKeyHash);
+      const payload = buildRpcPayload(op, state.targetKeyHash, extra);
       const injected = (globalScope.MuseInjected && globalScope.MuseInjected.providerRpc) || null;
       if (!injected) return { ok: false, code: 'injected-missing' };
+      let timer = null;
       try {
-        const results = await chromeApi.scripting.executeScript({
+        const injection = chromeApi.scripting.executeScript({
           target: { tabId },
           world: 'MAIN',
           func: injected,
           args: [payload]
         });
+        const timeout = new Promise((resolve) => {
+          timer = setTimeout(() => resolve({ __timeout: true }), cfg.driving.injectionTimeoutMs);
+        });
+        const results = await Promise.race([injection, timeout]);
+        if (results && results.__timeout) return { ok: false, code: 'timeout' };
         const first = Array.isArray(results) ? results[0] : null;
         const result = first && first.result ? first.result : null;
         if (!result) return { ok: false, code: 'empty-result' };
         return result;
       } catch (err) {
         return { ok: false, code: 'injection-failed', detail: err && err.message ? String(err.message).length : 0 };
+      } finally {
+        if (timer !== null) clearTimeout(timer);
       }
     }
 
     async function rpcTick(tabId, reason) {
       const tab = await tabGet(tabId);
       if (!tab || !isMuseUrl(tab.url)) return;
+      // D-2: discarded tabs are skipped (never reloaded) and treated as unreadable.
+      if (tab.discarded) {
+        setHealth(tabId, HEALTH_CODE.TAB_GONE);
+        return;
+      }
       const existingHealth = memory.healthByTab[tabId];
       if (existingHealth && (existingHealth.code === HEALTH_CODE.DEAD_SHELL
         || existingHealth.code === HEALTH_CODE.TAB_GONE)) {
@@ -1094,9 +1356,24 @@
       setHealth(tabId, HEALTH_CODE.OK);
       await clearDomPendingApprovals();
 
-      const approvals = await executeInMain(tabId, 'approvals');
+      const autoSettings = await readAutoApproveSettings();
+      let approvals = null;
+      let approvedIds = [];
+      if (autoSettings.enabled) {
+        const auto = await runAutoApprove(tabId, { reason: autoReason(reason) });
+        if (Array.isArray(auto.pending)) {
+          approvals = { ok: true, pending: auto.pending };
+          approvedIds = Array.isArray(auto.resolvedIds) ? auto.resolvedIds
+            : (Array.isArray(auto.approvedIds) ? auto.approvedIds : []);
+        } else if (auto.listFailed) {
+          approvals = { ok: false, code: auto.code };
+        }
+      }
+      if (!approvals) {
+        approvals = await executeInMain(tabId, 'approvals', { scope: autoSettings.scope });
+      }
       if (approvals.ok) {
-        await reconcileRpcApprovals(approvals.pending || [], tabId);
+        await reconcileRpcApprovals(approvals.pending || [], tabId, { approvedIds });
       } else {
         const wasOk = !!(memory.rpcState[tabId] && memory.rpcState[tabId].ok);
         if (wasOk) await clearRpcPendingApprovals();
@@ -1170,13 +1447,16 @@
       await persistRotating();
     }
 
-    async function reconcileRpcApprovals(pending, tabId) {
+    async function reconcileRpcApprovals(pending, tabId, options) {
+      const opts = options || {};
+      const approvedIds = new Set(arr(opts.approvedIds));
+      const approvedItems = pending.filter((item) => approvedIds.has(item.id));
+      const effective = pending.filter((item) => !approvedIds.has(item.id));
       const current = {};
-      for (const item of pending) current[item.id] = item;
+      for (const item of effective) current[item.id] = item;
       const previous = memory.rpcApprovals;
-      const added = pending.filter((item) => !previous[item.id]);
-      const removed = Object.keys(previous).filter((id) => !current[id]);
-      memory.rpcApprovals = current;
+      const added = effective.filter((item) => !previous[item.id]);
+      const vanished = Object.keys(previous).filter((id) => !current[id]);
 
       const groupOf = (item) => {
         const sessionId = item && item.sessionId;
@@ -1184,12 +1464,36 @@
         return APPROVAL_PSEUDO;
       };
 
+      const silentByConversation = {};
+      for (const item of approvedItems) {
+        const conversationId = groupOf(item);
+        memory.approvalConversation[item.id] = conversationId;
+        if (!silentByConversation[conversationId]) silentByConversation[conversationId] = [];
+        silentByConversation[conversationId].push(item);
+      }
       const addedByConversation = {};
       for (const item of added) {
         const conversationId = groupOf(item);
         memory.approvalConversation[item.id] = conversationId;
         if (!addedByConversation[conversationId]) addedByConversation[conversationId] = [];
         addedByConversation[conversationId].push(item);
+      }
+
+      for (const conversationId of Object.keys(silentByConversation)) {
+        await applyEvent(conversationId, {
+          type: 'approval-added',
+          at: now(),
+          conversationId,
+          items: silentByConversation[conversationId].map((item) => ({
+            id: item.id,
+            type: item.type,
+            expiresAt: item.expiresAt,
+            surface: 'rpc'
+          })),
+          dedupeKeyFor: (item) => Muse.dedupe.approval(item.id),
+          tabId,
+          silent: true
+        });
       }
       for (const conversationId of Object.keys(addedByConversation)) {
         await applyEvent(conversationId, {
@@ -1206,8 +1510,10 @@
           tabId
         });
       }
+
+      const removalIds = new Set([...vanished, ...approvedIds]);
       const removedByConversation = {};
-      for (const id of removed) {
+      for (const id of removalIds) {
         const conversationId = memory.approvalConversation[id] || APPROVAL_PSEUDO;
         if (!removedByConversation[conversationId]) removedByConversation[conversationId] = [];
         removedByConversation[conversationId].push(id);
@@ -1222,10 +1528,16 @@
           tabId
         });
       }
-      if (added.length > 0 || removed.length > 0) {
+
+      memory.rpcApprovals = current;
+      if (added.length > 0 || vanished.length > 0 || approvedIds.size > 0) {
         memory.pendingByTab[tabId] = Object.keys(current);
       }
       await persistRotating();
+    }
+
+    function arr(value) {
+      return Array.isArray(value) ? value : [];
     }
 
     async function reconcileRpcTasks(tasks, tabId, requestName) {
@@ -1361,6 +1673,8 @@
         }
       }
 
+      await applyAutoDiscardable();
+
       if (cfg.driving.preventDiscard && chromeApi.tabs && typeof chromeApi.tabs.update === 'function') {
         for (const tab of tabs) {
           if (memory.undiscardableTabs[tab.id]) continue;
@@ -1373,6 +1687,11 @@
 
       const collected = [];
       for (const tab of tabs) {
+        // D-2: discarded tabs are not reloaded; skip them and surface the state.
+        if (tab.discarded) {
+          setHealth(tab.id, HEALTH_CODE.TAB_GONE, 'discarded');
+          continue;
+        }
         let response = await tabSend(tab.id, { type: MSG.PING }, 2000);
         if (!response || !response.snapshot) {
           const failures = (memory.tabFailures[tab.id] || 0) + 1;
@@ -1727,6 +2046,8 @@
           tasks: Object.keys(memory.rpcTasks || {}).length,
           note: '対象外: 他のチャット／背景タスクの承認・タスクはサイドバー行に紐付けません（REQ-2.14 / REQ-3.12）'
         },
+        autoApprove: memory.settings.global.autoApprove,
+        autoApproveState: memory.autoApproveState,
         onboarded: memory.settings.global.onboarded,
         presets: cfg.audio.presets,
         customSounds: await loadCustomSoundMeta(),
@@ -1843,6 +2164,8 @@
           return { ok: true, diagnostics: buildDiagnostics() };
         case MSG.POPUP_PROBE:
           return { ok: true, probe: await probePhase0() };
+        case MSG.POPUP_AUTO_APPROVE_PROBE:
+          return { ok: true, result: await probeAutoApprove() };
         case MSG.POPUP_RECONCILE:
           await scan('popup');
           return { ok: true, state: await getPopupState() };
@@ -1966,6 +2289,7 @@
       delete memory.tabPillBusy[tabId];
       delete memory.tabFailures[tabId];
       delete memory.reinjectAt[tabId];
+      memory.autoDiscardableTabs.delete(tabId);
       for (const conversationId of Object.keys(memory.attribution)) {
         if (memory.attribution[conversationId].tabId === tabId) delete memory.attribution[conversationId];
       }
@@ -2006,6 +2330,8 @@
       getPopupState,
       buildDiagnostics,
       probePhase0,
+      runAutoApprove,
+      probeAutoApprove,
       reinjectContentScript,
       contentScriptFiles,
       memory,

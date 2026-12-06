@@ -34,6 +34,7 @@ function makeState(Muse, overrides) {
     onboarded: true,
     presets: Muse.config.audio.presets,
     customSounds: {},
+    autoApproveState: { lastEvent: null, lastRun: null, approvedTotal: 0 },
     muteDurations: Muse.config.audio.muteDurationsMin,
     configHints: { thresholds: settings.types, parksApproval: true, aggregateMs: 3000 }
   }, overrides || {});
@@ -66,6 +67,8 @@ function loadPopup(options) {
           return { ok: true, probe: { ok: true, targets: {} } };
         case 'popup-reconcile':
           return { ok: true, state: state };
+        case 'popup-auto-approve-probe':
+          return { ok: true, result: { ok: true, probe: { pending: 2, eligible: 1 } } };
         case 'onboarding-complete':
           state.onboarded = true;
           return { ok: true, settings: state.settings };
@@ -285,4 +288,85 @@ test('uses Japanese UI when the browser language is Japanese', async () => {
   assert.equal(ui.doc.querySelector('[data-i18n="ui.enabled"]').textContent, '通知を有効');
   assert.equal(ui.doc.querySelectorAll('#temp-mute button')[0].textContent, '15分');
   assert.equal(ui.doc.documentElement.lang, 'ja');
+});
+
+test('auto-approve stays off until the risk confirmation is accepted (REQ-A8.2)', async () => {
+  const ui = loadPopup();
+  await settle();
+  const enabled = ui.doc.getElementById('auto-approve-enabled');
+  const confirm = ui.doc.getElementById('auto-approve-confirm');
+  assert.equal(enabled.checked, false);
+  assert.equal(confirm.classList.contains('hidden'), true);
+
+  enabled.checked = true;
+  enabled.dispatchEvent({ type: 'change', target: enabled });
+  await settle();
+  assert.equal(enabled.checked, false, 'the switch is reverted until consent');
+  assert.equal(confirm.classList.contains('hidden'), false);
+  assert.ok(ui.doc.getElementById('auto-approve-risk').textContent.length > 0);
+  const savesBefore = ui.sent.filter((message) => message.type === 'popup-set-settings');
+  assert.equal(savesBefore.length, 0, 'nothing is saved before consent');
+
+  ui.doc.getElementById('auto-approve-accept').dispatchEvent({ type: 'click', target: ui.doc.getElementById('auto-approve-accept') });
+  await settle();
+  const saved = ui.sent.filter((message) => message.type === 'popup-set-settings').pop();
+  assert.equal(saved.settings.global.autoApprove.enabled, true);
+  assert.equal(ui.doc.getElementById('auto-approve-enabled').checked, true);
+
+  // Disable, then enable again: every enable needs a fresh confirmation.
+  enabled.checked = false;
+  enabled.dispatchEvent({ type: 'change', target: enabled });
+  await settle();
+  const disabled = ui.sent.filter((message) => message.type === 'popup-set-settings').pop();
+  assert.equal(disabled.settings.global.autoApprove.enabled, false);
+  enabled.checked = true;
+  enabled.dispatchEvent({ type: 'change', target: enabled });
+  await settle();
+  assert.equal(ui.doc.getElementById('auto-approve-confirm').classList.contains('hidden'), false);
+});
+
+test('auto-approve scope and probe are available while disabled (REQ-A8.1)', async () => {
+  const ui = loadPopup();
+  await settle();
+  const scope = ui.doc.getElementById('auto-approve-scope');
+  assert.equal(scope.value, 'network');
+  scope.value = 'all';
+  scope.dispatchEvent({ type: 'change', target: scope });
+  await settle();
+  const saved = ui.sent.filter((message) => message.type === 'popup-set-settings').pop();
+  assert.equal(saved.settings.global.autoApprove.scope, 'all');
+  assert.equal(saved.settings.global.autoApprove.enabled, false);
+  assert.equal(ui.doc.getElementById('auto-approve-warning').classList.contains('hidden'), false);
+
+  const probe = ui.doc.getElementById('auto-approve-probe');
+  probe.dispatchEvent({ type: 'click', target: probe });
+  await settle();
+  assert.ok(ui.sent.some((message) => message.type === 'popup-auto-approve-probe'));
+  assert.ok(ui.doc.getElementById('auto-approve-probe-result').textContent.indexOf('2') !== -1);
+  assert.ok(ui.doc.getElementById('auto-approve-probe-result').textContent.indexOf('1') !== -1);
+});
+
+test('auto-approve shows the last event and cumulative count (REQ-A8.1)', async () => {
+  const ui = loadPopup({
+    state: {
+      autoApproveState: {
+        lastEvent: { status: 'approved', code: 'approved', type: 'network', decision: 'allow_once', at: 1_700_000_000_000 },
+        lastRun: { at: 1_700_000_000_000, reason: 'push' },
+        approvedTotal: 4
+      }
+    }
+  });
+  await settle();
+  const last = ui.doc.getElementById('auto-approve-last').textContent;
+  assert.ok(last.indexOf('ネットワーク') !== -1, last);
+  assert.ok(last.indexOf('今回のみ許可') !== -1, last);
+  assert.equal(ui.doc.getElementById('auto-approve-total').textContent, '4');
+});
+
+test('English UI includes the auto-approve section', async () => {
+  const ui = loadPopup({ lang: 'en-US' });
+  await settle();
+  assert.equal(ui.doc.querySelector('[data-i18n="ui.autoApprove.title"]').textContent, 'Automatic approval');
+  assert.equal(ui.doc.querySelector('[data-i18n="ui.autoApprove.enable"]').textContent, 'Enable automatic approval');
+  assert.equal(ui.doc.getElementById('auto-approve-scope').options[0].textContent, 'Network only');
 });

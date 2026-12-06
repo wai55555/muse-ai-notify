@@ -9,6 +9,15 @@ function museProviderRpc(payload) {
   var SOURCE = opts.sourceTag || 'muse-ext';
   var MAX_FIBER_NODES = 30000;
   var MAX_CLIMB = 600;
+  // Ported from Tompes/muse-auto-approve (MIT, Copyright (c) 2026 Tompes),
+  // commit 3b43ba8. See THIRD_PARTY_NOTICES.md.
+  // D-1: checkout types are always excluded from automatic approval.
+  var APPROVABLE_TYPES = [
+    'network', 'connector', 'device', 'browser_action', 'browser_task_confirmation', 'outgoing_media'
+  ];
+  var GRANT_SCOPES = ['destination', 'destination_domain', 'entity', 'connector_all_actions', 'recipient'];
+  var DECIDE_REQUEST = 'egress.approval.decide';
+  var APPROVAL_READ = 'egress.approval';
 
   function errorInfo(err) {
     if (!err) return 'unknown';
@@ -268,12 +277,21 @@ function museProviderRpc(payload) {
     }), requestName);
   }
 
+  function requestWithTarget(provider, requestName, params, target) {
+    if (typeof provider.sendRequest !== 'function') {
+      return Promise.reject(new Error('sendRequest-missing'));
+    }
+    return withTimeout(Promise.resolve().then(function () {
+      return provider.sendRequest(requestName, params || {}, { expectedTargetKey: target });
+    }), requestName);
+  }
+
   function keyNamesOf(value) {
     if (!isObject(value)) return [];
     return Object.keys(value).slice(0, 40);
   }
 
-  function normalizeApprovals(response) {
+  function extractApprovals(response) {
     var lists = [];
     if (isObject(response)) {
       ['pending_approvals', 'pendingApprovals', 'pending', 'approvals', 'items'].forEach(function (key) {
@@ -305,6 +323,7 @@ function museProviderRpc(payload) {
         else if (item.type) payloadType = String(item.type);
         byId[id] = {
           id: String(id),
+          idIsString: typeof id === 'string',
           type: payloadType || 'unknown',
           sessionId: (function () {
             var candidate = item.session_id || item.sessionId || item.chat_id || item.chatId || null;
@@ -312,7 +331,10 @@ function museProviderRpc(payload) {
           })(),
           expiresAt: typeof item.request_expires_at_ms === 'number'
             ? item.request_expires_at_ms
-            : (typeof item.requestExpiresAtMs === 'number' ? item.requestExpiresAtMs : null)
+            : (typeof item.requestExpiresAtMs === 'number' ? item.requestExpiresAtMs : null),
+          options: Array.isArray(item.decision_options)
+            ? item.decision_options.filter(function (option) { return isObject(option); })
+            : []
         };
         order.push(String(id));
       }
@@ -320,6 +342,125 @@ function museProviderRpc(payload) {
     var pending = [];
     for (var k = 0; k < order.length; k += 1) pending.push(byId[order[k]]);
     return { pending: pending, doubleListed: doubleListed, lists: lists.map(function (l) { return l.key; }) };
+  }
+
+  function decisionFor(approval, scope) {
+    if (!approval || approval.idIsString !== true || typeof approval.id !== 'string' || !approval.id) return null;
+    if (approval.expiresAt != null && approval.expiresAt <= Date.now()) return null;
+    if (scope === 'network' && approval.type !== 'network') return null;
+    if (APPROVABLE_TYPES.indexOf(approval.type) === -1) return null;
+    var always = approval.options.find(function (option) {
+      return option && option.kind === 'allow_always' && option.label &&
+        option.label.kind === 'allow_always_scoped' && GRANT_SCOPES.indexOf(option.label.scope) !== -1;
+    });
+    if (always) {
+      var grant = always.label.scope;
+      return { decision: 'allow_always', always_scope: grant, allow_always_scope: grant };
+    }
+    if (approval.options.some(function (option) { return option && option.kind === 'allow_once'; })) {
+      return { decision: 'allow_once' };
+    }
+    return null;
+  }
+
+  function normalizeApprovals(response, scope) {
+    var detailed = extractApprovals(response);
+    var validScope = scope === 'network' || scope === 'all';
+    var pending = detailed.pending.map(function (approval) {
+      return {
+        id: approval.id,
+        type: approval.type,
+        sessionId: approval.sessionId,
+        expiresAt: approval.expiresAt,
+        eligible: validScope ? decisionFor(approval, scope) !== null : false
+      };
+    });
+    return {
+      pending: pending,
+      doubleListed: detailed.doubleListed,
+      lists: detailed.lists
+    };
+  }
+
+  function isApprovedResponse(response, approvalId) {
+    return isObject(response) && isObject(response.approval)
+      && response.approval.approval_id === approvalId
+      && response.approval.status === 'approved';
+  }
+
+  /**
+   * Decide one approval (ported from muse-auto-approve's decide path).
+   * The only write RPC in this extension; it runs only from an explicit,
+   * user-enabled automatic-approval run (REQ-A0.1 / REQ-0.5 exception).
+   */
+  function decideApproval() {
+    var scope = opts.scope;
+    if (scope !== 'network' && scope !== 'all') {
+      return Promise.resolve({ ok: false, code: 'invalid_scope' });
+    }
+    if (win.location.origin !== 'https://muse.ai') {
+      return Promise.resolve({ ok: false, code: 'wrong_origin' });
+    }
+    var first;
+    try {
+      first = discover();
+    } catch (err) {
+      first = { ok: false };
+    }
+    if (!first.ok) return Promise.resolve({ ok: false, code: 'rpc_unavailable_or_ambiguous' });
+    var provider = first.provider;
+    var target = first.targetKey;
+    var send = provider.sendRequest;
+    var approvalRequest = (opts.rpc && opts.rpc.approvalRequest) || 'egress.approvals';
+
+    return Promise.resolve().then(function () {
+      return requestWithTarget(provider, approvalRequest, {}, target).then(function (response) {
+        var approval = extractApprovals(response).pending.filter(function (item) {
+          return item.id === opts.approvalId;
+        })[0];
+        if (!approval) return { ok: true, status: 'no_longer_pending' };
+        var decision = decisionFor(approval, scope);
+        if (!decision) return { ok: false, code: 'unsupported_decision' };
+
+        var current;
+        try {
+          current = discover();
+        } catch (err) {
+          current = { ok: false };
+        }
+        if (!current.ok || current.targetKey !== target || current.provider.sendRequest !== send) {
+          return { ok: false, code: 'gateway_changed' };
+        }
+        if (typeof opts.authorizedUntil !== 'number' || !isFinite(opts.authorizedUntil)
+          || Date.now() > opts.authorizedUntil) {
+          return { ok: false, code: 'authorization_expired' };
+        }
+
+        var body = {
+          approval_id: approval.id,
+          decision: decision.decision,
+          notification_channel: 'ui'
+        };
+        if (decision.always_scope) {
+          body.always_scope = decision.always_scope;
+          body.allow_always_scope = decision.allow_always_scope;
+        }
+        return requestWithTarget(current.provider, DECIDE_REQUEST, body, target).then(function (decideResponse) {
+          if (isApprovedResponse(decideResponse, approval.id)) {
+            return { ok: true, status: 'approved', decision: decision.decision };
+          }
+          return requestWithTarget(current.provider, APPROVAL_READ, { approval_id: approval.id }, target)
+            .then(function (readback) {
+              if (isApprovedResponse(readback, approval.id)) {
+                return { ok: true, status: 'approved', decision: decision.decision };
+              }
+              return { ok: false, code: 'approval_not_confirmed' };
+            });
+        });
+      });
+    }).catch(function () {
+      return { ok: false, code: 'rpc_failed' };
+    });
   }
 
   function normalizeTaskStatus(status) {
@@ -496,6 +637,7 @@ function museProviderRpc(payload) {
   }
 
   function run(op) {
+    if (op === 'decide-approval') return decideApproval();
     if (op === 'probe-provider') return Promise.resolve(probeProvider());
 
     if (op === 'bridge-approvals') return Promise.resolve(bridgeApprovals());
@@ -521,9 +663,13 @@ function museProviderRpc(payload) {
     }
 
     if (op === 'approvals') {
+      var scope = opts.scope || 'network';
+      if (scope !== 'network' && scope !== 'all') {
+        return Promise.resolve({ ok: false, code: 'invalid_scope' });
+      }
       var requestName = opts.rpc && opts.rpc.approvalRequest ? opts.rpc.approvalRequest : 'egress.approvals';
-      return send(provider, requestName, {}).then(function (response) {
-        var normalized = normalizeApprovals(response);
+      return requestWithTarget(provider, requestName, {}, found.targetKey).then(function (response) {
+        var normalized = normalizeApprovals(response, scope);
         base.pending = normalized.pending;
         base.pendingCount = normalized.pending.length;
         base.doubleListed = normalized.doubleListed;
@@ -531,7 +677,7 @@ function museProviderRpc(payload) {
         base.lists = normalized.lists;
         return base;
       }, function (err) {
-        return { ok: false, code: 'rpc-failed', detail: errorInfo(err) };
+        return { ok: false, code: 'rpc_failed', detail: errorInfo(err) };
       });
     }
 

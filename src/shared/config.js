@@ -127,6 +127,13 @@
       maxDomTextChars: 0
     },
 
+    autoApprove: {
+      retryMs: 60000,
+      maxPerRun: 20,
+      authorizationMs: 5000,
+      defaultScope: 'network'
+    },
+
     thresholds: {
       defaultReplyMs: 0,
       defaultBackgroundMs: 0,

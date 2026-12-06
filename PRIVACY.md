@@ -15,6 +15,12 @@ extension does with data.
 - **Local storage only.** Settings, a deduplication journal, thread-name mappings, and
   optional custom notification sounds are stored locally in the browser
   (`chrome.storage` and IndexedDB). Nothing is synced to a server controlled by the author.
+- **Automatic approval (opt-in, off by default).** When you explicitly enable automatic
+  approval, the extension asks the muse.ai page you already have open to submit a decision for
+  eligible approval requests (network only, or all non-payment types; checkout/payment requests
+  are always excluded). The decision is sent through the page's existing authenticated
+  connection; it is not sent to the author or to any third-party server. Only the approval id,
+  type, decision name, and status are retained in local state.
 - **Network.** The extension makes no network requests except the browser loading the
   extension's own files, and `chrome.scripting` calls into the muse.ai page that is already
   open. It does not open WebSockets or reimplement muse.ai's private protocol.
@@ -30,6 +36,9 @@ extension does with data.
 - 収集・送信・販売・共有は行いません。テレメトリ送信先はありません。
 - 会話本文・プロンプト・タイトルはページ外（service worker／通知／診断）へ出しません。
   診断は文字列を長さや伏せ字にマスクします。
+- 自動承認は既定で無効です。有効化した場合のみ、開いている muse.ai ページの既存接続を使って
+  対象の承認（ネットワークのみ、または決済以外の全種別）を決定します。決済系は常に対象外です。
+  決定は作者や第三者サーバへ送信されません。保存するのは承認 ID・種別・decision 名・状態のみです。
 - 保存はブラウザ内のみ（`chrome.storage` と IndexedDB）。作者のサーバへ同期しません。
 - 通信は拡張自身のファイル読み込みと、開いている muse.ai ページへの `chrome.scripting`
   呼び出しのみです。独自 WebSocket やプロトコル再実装は行いません。

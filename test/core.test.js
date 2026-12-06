@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { createSandbox, createFakeChrome, BG_FILES } = require('./harness');
 
 const CONV = 'conv-alpha-123';
+const plain = (value) => JSON.parse(JSON.stringify(value));
 
 function merge(target, source) {
   for (const key of Object.keys(source)) {
@@ -860,11 +861,11 @@ test('migrates and persists v1 settings on load (default threshold 5s to 0)', as
     }
   });
   await ctx.core.init();
-  assert.equal(ctx.core.memory.settings.version, 2);
+  assert.equal(ctx.core.memory.settings.version, 3);
   assert.equal(ctx.core.memory.settings.types.reply.minDurationMs, 0);
   assert.equal(ctx.core.memory.settings.types.reply.volume, 0.5);
   const stored = ctx.fake.storage.local._data().settings;
-  assert.equal(stored.version, 2, '移行結果を storage に書き戻す');
+  assert.equal(stored.version, 3, '移行結果を storage に書き戻す');
   assert.equal(stored.types.reply.minDurationMs, 0);
 });
 
@@ -872,7 +873,7 @@ test('includes build identification (version and capabilities) in diagnostics', 
   const ctx = setup({});
   const diagnostics = ctx.core.buildDiagnostics();
   assert.match(diagnostics.version, /^\d+\.\d+\.\d+$/, 'バージョンはマスクせず出す');
-  assert.equal(diagnostics.build.settingsSchema, 2);
+  assert.equal(diagnostics.build.settingsSchema, 3);
   assert.ok(diagnostics.build.capabilities.indexOf('reinject-content-script') !== -1);
   assert.ok(diagnostics.build.capabilities.indexOf('threshold-default-zero') !== -1);
   assert.ok(diagnostics.reinject, 'includes reinjection state (build identifier)');
@@ -1029,4 +1030,309 @@ test('a failed notification creation is consumed and recorded, not shown as sent
   assert.equal(ctx.core.memory.notificationErrors[0].reason, 'create-failed');
   const diagnostics = ctx.core.buildDiagnostics();
   assert.equal(diagnostics.notificationErrors.length, 1);
+});
+
+function autoSettings(enabled, scope) {
+  const sandbox = createSandbox({});
+  const settings = sandbox.Muse.settings.defaults();
+  settings.global.autoApprove = { enabled: enabled === true, scope: scope === 'all' ? 'all' : 'network' };
+  return settings;
+}
+
+test('auto-approve does not even list approvals while disabled', async () => {
+  const ctx = setup({ local: { settings: autoSettings(false) } });
+  const result = await ctx.core.runAutoApprove(1, { reason: 'push' });
+  assert.deepEqual(plain(result), { ok: true, status: 'disabled' });
+  assert.equal(ctx.fake.created.injected.length, 0);
+  assert.equal(ctx.core.memory.autoApproveState.lastRun, null);
+});
+
+test('auto-approve lists eligible approvals, decides them, and records the result', async () => {
+  const ctx = setup({
+    local: { settings: autoSettings(true, 'network') },
+    scriptResults: [
+      { ok: true, pending: [
+        { id: 'a', type: 'network', eligible: true },
+        { id: 'b', type: 'connector', eligible: false }
+      ] },
+      { ok: true, status: 'approved', decision: 'allow_once' }
+    ]
+  });
+  const result = await ctx.core.runAutoApprove(1, { reason: 'push' });
+  assert.equal(result.ok, true);
+  assert.equal(result.approved, 1);
+  assert.deepEqual(Array.from(result.approvedIds), ['a']);
+  const payloads = ctx.fake.created.injected.map((entry) => entry.args[0]);
+  assert.equal(payloads.length, 2);
+  assert.equal(payloads[0].op, 'approvals');
+  assert.equal(payloads[0].scope, 'network');
+  assert.equal(payloads[1].op, 'decide-approval');
+  assert.equal(payloads[1].approvalId, 'a');
+  assert.equal(payloads[1].scope, 'network');
+  assert.equal(payloads[1].authorizedUntil, ctx.clock.value + 5000);
+  assert.equal(ctx.core.memory.autoApproveState.lastEvent.status, 'approved');
+  assert.equal(ctx.core.memory.autoApproveState.lastEvent.code, 'approved');
+  assert.equal(ctx.core.memory.autoApproveState.lastEvent.type, 'network');
+  assert.equal(ctx.core.memory.autoApproveState.lastEvent.decision, 'allow_once');
+  assert.equal(ctx.core.memory.autoApproveState.approvedTotal, 1);
+  assert.deepEqual(plain(ctx.core.memory.autoApproveState.lastRun), { at: ctx.clock.value, reason: 'push' });
+});
+
+test('auto-approve processes at most 20 approvals per run', async () => {
+  const pending = Array.from({ length: 25 }, (_, index) => ({ id: 'id' + index, type: 'network', eligible: true }));
+  const results = [{ ok: true, pending }];
+  for (let index = 0; index < 20; index += 1) results.push({ ok: true, status: 'approved', decision: 'allow_once' });
+  const ctx = setup({ local: { settings: autoSettings(true) }, scriptResults: results });
+  const result = await ctx.core.runAutoApprove(1, { reason: 'scan' });
+  assert.equal(result.approved, 20);
+  assert.equal(ctx.fake.created.injected.length, 21);
+});
+
+test('auto-approve cools failed approvals down for 60 seconds and retries later', async () => {
+  const ctx = setup({
+    local: { settings: autoSettings(true) },
+    scriptResults: [
+      { ok: true, pending: [{ id: 'a', type: 'network', eligible: true }, { id: 'b', type: 'network', eligible: true }] },
+      { ok: false, code: 'approval_not_confirmed' },
+      { ok: true, status: 'approved', decision: 'allow_once' },
+      { ok: true, pending: [{ id: 'a', type: 'network', eligible: true }, { id: 'b', type: 'network', eligible: true }] },
+      { ok: true, status: 'approved', decision: 'allow_once' },
+      { ok: true, pending: [{ id: 'a', type: 'network', eligible: true }, { id: 'b', type: 'network', eligible: true }] },
+      { ok: true, status: 'approved', decision: 'allow_once' },
+      { ok: true, status: 'approved', decision: 'allow_once' }
+    ]
+  });
+  const first = await ctx.core.runAutoApprove(1, { reason: 'push' });
+  assert.equal(first.approved, 1);
+  assert.equal(ctx.core.memory.autoApproveState.lastEvent.code, 'approved');
+  const second = await ctx.core.runAutoApprove(1, { reason: 'push' });
+  assert.equal(second.approved, 1, 'the failed approval is skipped during cooldown');
+  const decidePayloads = ctx.fake.created.injected
+    .map((entry) => entry.args[0])
+    .filter((payload) => payload.op === 'decide-approval');
+  assert.deepEqual(decidePayloads.map((payload) => payload.approvalId), ['a', 'b', 'b']);
+
+  ctx.clock.value += 60_000;
+  const third = await ctx.core.runAutoApprove(1, { reason: 'scan' });
+  assert.equal(third.approved, 2);
+  const later = ctx.fake.created.injected
+    .map((entry) => entry.args[0])
+    .filter((payload) => payload.op === 'decide-approval')
+    .slice(-2);
+  assert.deepEqual(later.map((payload) => payload.approvalId), ['a', 'b']);
+});
+
+test('auto-approve re-reads settings before every submission and stops mid-batch', async () => {
+  const ctx = setup({
+    local: { settings: autoSettings(true) },
+    scriptResults: [
+      { ok: true, pending: [{ id: 'a', type: 'network', eligible: true }, { id: 'b', type: 'network', eligible: true }] },
+      { ok: true, status: 'approved', decision: 'allow_once' }
+    ]
+  });
+  const original = ctx.fake.chrome.scripting.executeScript;
+  ctx.fake.chrome.scripting.executeScript = async (injection) => {
+    const payload = injection.args && injection.args[0];
+    if (payload && payload.op === 'decide-approval' && payload.approvalId === 'a') {
+      await ctx.fake.storage.local.set({ settings: autoSettings(false) });
+    }
+    return original(injection);
+  };
+  const result = await ctx.core.runAutoApprove(1, { reason: 'push' });
+  assert.equal(result.status, 'disabled');
+  assert.equal(result.approved, 1);
+  const decidePayloads = ctx.fake.created.injected
+    .map((entry) => entry.args[0])
+    .filter((payload) => payload.op === 'decide-approval');
+  assert.deepEqual(decidePayloads.map((payload) => payload.approvalId), ['a']);
+});
+
+test('auto-approve stops when the scope changes mid-batch', async () => {
+  const ctx = setup({
+    local: { settings: autoSettings(true, 'network') },
+    scriptResults: [
+      { ok: true, pending: [{ id: 'a', type: 'network', eligible: true }, { id: 'b', type: 'network', eligible: true }] },
+      { ok: true, status: 'approved', decision: 'allow_once' }
+    ]
+  });
+  const original = ctx.fake.chrome.scripting.executeScript;
+  ctx.fake.chrome.scripting.executeScript = async (injection) => {
+    const payload = injection.args && injection.args[0];
+    if (payload && payload.op === 'decide-approval') {
+      await ctx.fake.storage.local.set({ settings: autoSettings(true, 'all') });
+    }
+    return original(injection);
+  };
+  const result = await ctx.core.runAutoApprove(1, { reason: 'push' });
+  assert.equal(result.status, 'disabled');
+  assert.equal(result.approved, 1);
+  assert.equal(ctx.fake.created.injected.filter((entry) => entry.args[0].op === 'decide-approval').length, 1);
+});
+
+test('auto-approve serializes runs and schedules exactly one follow-up', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const ctx = setup({
+    local: { settings: autoSettings(true) },
+    scriptResults: [
+      { ok: true, pending: [] },
+      { ok: true, pending: [] },
+      { ok: false, code: 'task-request-missing' }
+    ]
+  });
+  const original = ctx.fake.chrome.scripting.executeScript;
+  let first = true;
+  ctx.fake.chrome.scripting.executeScript = async (injection) => {
+    const payload = injection.args && injection.args[0];
+    if (first && payload && payload.op === 'approvals') {
+      first = false;
+      await gate;
+    }
+    return original(injection);
+  };
+  const running = ctx.core.runAutoApprove(1, { reason: 'push' });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const busy = await ctx.core.runAutoApprove(1, { reason: 'push' });
+  assert.deepEqual(plain(busy), { ok: false, code: 'busy' });
+  release();
+  const result = await running;
+  assert.equal(result.ok, true);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  // The follow-up is a full rpcTick: init, approvals, tasks.
+  assert.ok(ctx.fake.created.injected.length >= 4);
+});
+
+test('a successful auto-approval suppresses approval notifications and clears state', async () => {
+  const ctx = setup({
+    local: { settings: autoSettings(true) },
+    scriptResults: [
+      { ok: true, route: 'rpc', targetKeyHash: 'abc', subscribed: ['approvals.snapshot'], connectionState: 'connected' },
+      { ok: true, pending: [{ id: 'ap-auto', type: 'network', eligible: true }] },
+      { ok: true, status: 'approved', decision: 'allow_once' },
+      { ok: false, code: 'task-request-missing' }
+    ]
+  });
+  ctx.tabSnapshots[1] = snapshot({});
+  await ctx.scan();
+  assert.equal(ctx.notificationCreates.length, 0);
+  assert.equal(ctx.audioCalls.length, 0);
+  assert.equal(ctx.core.memory.journal.sessions.__approvals__.pendingApprovals.length, 0);
+  assert.equal(ctx.core.memory.approvalConversation['ap-auto'], undefined);
+  assert.equal(ctx.core.memory.autoApproveState.lastEvent.status, 'approved');
+  assert.equal(ctx.core.memory.autoApproveState.approvedTotal, 1);
+});
+
+test('an ineligible approval still notifies normally', async () => {
+  const ctx = setup({
+    local: { settings: autoSettings(true) },
+    scriptResults: [
+      { ok: true, route: 'rpc', targetKeyHash: 'abc', subscribed: [], connectionState: 'connected' },
+      { ok: true, pending: [{ id: 'ap-ineligible', type: 'connector', eligible: false }] },
+      { ok: false, code: 'task-request-missing' }
+    ]
+  });
+  ctx.tabSnapshots[1] = snapshot({});
+  await ctx.scan();
+  assert.equal(ctx.notificationCreates.length, 1);
+  assert.equal(ctx.notificationCreates[0].id, 'muse:1:approval:ap-ineligible');
+  assert.equal(ctx.fake.created.injected.filter((entry) => entry.args[0].op === 'decide-approval').length, 0);
+});
+
+test('a failed auto-approval notifies once, then a later success clears the notification', async () => {
+  const ctx = setup({
+    local: { settings: autoSettings(true) },
+    scriptResults: [
+      { ok: true, route: 'rpc', targetKeyHash: 'abc', subscribed: [], connectionState: 'connected' },
+      { ok: true, pending: [{ id: 'ap-retry', type: 'network', eligible: true }] },
+      { ok: false, code: 'approval_not_confirmed' },
+      { ok: false, code: 'task-request-missing' },
+      { ok: true, route: 'rpc', targetKeyHash: 'abc', subscribed: [], connectionState: 'connected' },
+      { ok: true, pending: [{ id: 'ap-retry', type: 'network', eligible: true }] },
+      { ok: true, status: 'approved', decision: 'allow_once' },
+      { ok: false, code: 'task-request-missing' }
+    ]
+  });
+  ctx.tabSnapshots[1] = snapshot({});
+  await ctx.scan();
+  assert.equal(ctx.notificationCreates.length, 1, 'failure notifies normally');
+  assert.equal(ctx.core.memory.autoApproveState.lastEvent.status, 'retrying');
+  ctx.clock.value += 60_000;
+  await ctx.scan();
+  assert.equal(Object.keys(ctx.fake.created.notifications).length, 0, 'later success clears the notification');
+  assert.equal(ctx.core.memory.journal.sessions.__approvals__.pendingApprovals.length, 0);
+});
+
+test('auto-approve probe works while disabled, reports counts, and never decides', async () => {
+  const ctx = setup({
+    local: { settings: autoSettings(false) },
+    scriptResults: [{ ok: true, pending: [
+      { id: 'a', type: 'network', eligible: true },
+      { id: 'b', type: 'network', eligible: false }
+    ] }]
+  });
+  const result = await ctx.core.probeAutoApprove();
+  assert.equal(result.ok, true);
+  assert.deepEqual(plain(result.probe), { pending: 2, eligible: 1 });
+  assert.equal(result.pending.length, 2);
+  assert.equal(ctx.fake.created.injected.filter((entry) => entry.args[0].op === 'decide-approval').length, 0);
+  assert.equal(ctx.core.memory.autoApproveState.lastRun, null);
+  assert.equal(ctx.core.memory.autoApproveState.lastEvent.status, 'connected');
+});
+
+test('auto-approve toggles autoDiscardable only while enabled (D-5)', async () => {
+  const ctx = setup({
+    tabs: [{ id: 1, url: 'https://muse.ai/c/' + CONV, active: true, windowId: 1, lastAccessed: 100, autoDiscardable: true }],
+    local: { settings: autoSettings(true) },
+    scriptResults: [
+      { ok: false, code: 'anchor-count' },
+      { ok: false, code: 'task-request-missing' }
+    ]
+  });
+  ctx.tabSnapshots[1] = snapshot({});
+  await ctx.scan();
+  assert.equal(ctx.fake.tabs[0].autoDiscardable, false);
+  await ctx.core.handleMessage({ type: 'popup-set-settings', settings: autoSettings(false) }, {});
+  assert.equal(ctx.fake.tabs[0].autoDiscardable, true);
+});
+
+test('discarded muse.ai tabs are skipped and never reloaded (D-2)', async () => {
+  const ctx = setup({
+    tabs: [{ id: 1, url: 'https://muse.ai/c/' + CONV, active: true, windowId: 1, discarded: true }],
+    local: { settings: autoSettings(true) }
+  });
+  await ctx.scan();
+  assert.equal(ctx.core.memory.healthByTab[1].code, 'tab-gone');
+  assert.equal(ctx.fake.created.injected.length, 0);
+  assert.equal(typeof ctx.fake.chrome.tabs.reload, 'undefined');
+});
+
+test('a vanished approval is resolved silently instead of notified', async () => {
+  const ctx = setup({
+    local: { settings: autoSettings(true) },
+    scriptResults: [
+      { ok: true, route: 'rpc', targetKeyHash: 'abc', subscribed: [], connectionState: 'connected' },
+      { ok: true, pending: [{ id: 'ap-gone', type: 'network', eligible: true }] },
+      { ok: true, status: 'no_longer_pending' },
+      { ok: false, code: 'task-request-missing' }
+    ]
+  });
+  ctx.tabSnapshots[1] = snapshot({});
+  await ctx.scan();
+  assert.equal(ctx.notificationCreates.length, 0);
+  assert.equal(ctx.core.memory.journal.sessions.__approvals__.pendingApprovals.length, 0);
+  assert.equal(ctx.core.memory.autoApproveState.approvedTotal, 0);
+});
+
+test('auto-approve never writes the enabled setting and persists only run state', async () => {
+  const ctx = setup({
+    local: { settings: autoSettings(true) },
+    scriptResults: [{ ok: true, pending: [] }]
+  });
+  await ctx.core.runAutoApprove(1, { reason: 'poll' });
+  const stored = ctx.fake.storage.local._data();
+  assert.equal(stored.settings.global.autoApprove.enabled, true, 'the run does not change the switch');
+  assert.ok(stored.autoApproveState);
+  assert.deepEqual(Object.keys(stored.autoApproveState).sort(), ['approvedTotal', 'lastEvent', 'lastRun']);
+  assert.equal(stored.autoApproveState.lastRun.reason, 'poll');
+  assert.equal(stored.autoApproveState.approvedTotal, 0);
 });

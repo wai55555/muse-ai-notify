@@ -136,9 +136,9 @@ function makeProvider(options) {
     events: [],
     onEvent(handler) { provider.events.push(handler); },
     ensureLiveConnection() { return Promise.resolve(); },
-    async sendRequest(name, params) {
+    async sendRequest(name, params, requestOptions) {
       provider.calls = provider.calls || [];
-      provider.calls.push({ name, params });
+      provider.calls.push({ name, params, options: requestOptions });
       if (opts.onRequest) return opts.onRequest(name, params);
       return { pending_approvals: [] };
     }
@@ -363,4 +363,185 @@ test('uses data-message-item as the provider anchor when aria-label is absent (P
   assert.equal(probe.ok, true);
   assert.equal(probe.anchorSelectorUsed, '[data-message-item]');
   assert.equal(probe.anchorCount, 1);
+});
+
+const approvalItem = (overrides = {}) => ({
+  approval_id: 'ap-1',
+  status: 'pending',
+  request_expires_at_ms: Date.now() + 60_000,
+  payload: { type: 'network' },
+  decision_options: [
+    { kind: 'allow_once' },
+    { kind: 'allow_always', label: { kind: 'allow_always_scoped', scope: 'destination' } },
+    { kind: 'deny' }
+  ],
+  ...overrides
+});
+
+const pendingResponse = (items) => ({ pending_approvals: items });
+const listPayload = (scope) => Object.assign({}, BASE_PAYLOAD, { op: 'approvals', scope });
+const decidePayload = (overrides = {}) => Object.assign({}, BASE_PAYLOAD, {
+  op: 'decide-approval', approvalId: 'ap-1', scope: 'network',
+  authorizedUntil: Date.now() + 5000, ...overrides
+});
+
+test('eligibility follows scope, expiry, decision options, and the D-1 payment exclusion', async () => {
+  const types = ['network', 'connector', 'device', 'browser_action', 'browser_task_confirmation',
+    'outgoing_media', 'browser_checkout', 'stripe_link_checkout', 'shopify_checkout', 'teleport'];
+  const items = types.map((type) => approvalItem({ approval_id: type, payload: { type } }));
+  const world = makeWorld({ onRequest: () => pendingResponse(items) });
+  const all = plain(await world.call(listPayload('all')));
+  const eligibleAll = all.pending.filter((item) => item.eligible).map((item) => item.id);
+  assert.deepEqual(eligibleAll, types.slice(0, 6), 'payments and unknown types are always excluded');
+  assert.equal(JSON.stringify(all.pending).includes('decision_options'), false, 'decision options never leave the page');
+
+  const onlyNetwork = plain(await world.call(listPayload('network')));
+  assert.deepEqual(onlyNetwork.pending.filter((item) => item.eligible).map((item) => item.id), ['network']);
+
+  const edge = [
+    approvalItem({ approval_id: 42 }),
+    approvalItem({ approval_id: 'expired', request_expires_at_ms: Date.now() - 1 }),
+    approvalItem({ approval_id: 'no-payload', payload: undefined }),
+    approvalItem({ approval_id: 'deny-only', decision_options: [{ kind: 'deny' }] }),
+    approvalItem({ approval_id: 'bad-always', decision_options: [
+      { kind: 'allow_always', label: { kind: 'allow_always_scoped', scope: 'everything' } }
+    ] }),
+    approvalItem({ approval_id: 'good-always', decision_options: [
+      { kind: 'allow_always', label: { kind: 'allow_always_scoped', scope: 'entity' } }
+    ] })
+  ];
+  const world2 = makeWorld({ onRequest: () => pendingResponse(edge) });
+  const result = plain(await world2.call(listPayload('all')));
+  assert.deepEqual(result.pending.map((item) => item.eligible), [false, false, false, false, false, true]);
+});
+
+test('decide submits the server-offered allow_always scope with expectedTargetKey', async () => {
+  const world = makeWorld({
+    onRequest: (name) => {
+      if (name === 'egress.approvals') return pendingResponse([approvalItem()]);
+      if (name === 'egress.approval.decide') {
+        return { approval: { approval_id: 'ap-1', status: 'approved' } };
+      }
+      return {};
+    }
+  });
+  const result = plain(await world.call(decidePayload({ scope: 'all' })));
+  assert.deepEqual(result, { ok: true, status: 'approved', decision: 'allow_always' });
+  const calls = world.provider.calls;
+  assert.deepEqual(calls.map((call) => call.name), ['egress.approvals', 'egress.approval.decide']);
+  assert.deepEqual(plain(calls[1].params), {
+    approval_id: 'ap-1', decision: 'allow_always', always_scope: 'destination',
+    allow_always_scope: 'destination', notification_channel: 'ui'
+  });
+  const target = JSON.stringify([world.provider.gatewayUrl, world.provider.vmName]);
+  for (const call of calls) assert.deepEqual(plain(call.options), { expectedTargetKey: target });
+});
+
+test('decide falls back to allow_once without inventing a scope', async () => {
+  const options = [
+    { kind: 'allow_always', label: { kind: 'allow_always_scoped', scope: 'everything' } },
+    { kind: 'allow_once' },
+    { kind: 'deny' }
+  ];
+  const world = makeWorld({
+    onRequest: (name) => {
+      if (name === 'egress.approvals') return pendingResponse([approvalItem({ decision_options: options })]);
+      return { approval: { approval_id: 'ap-1', status: 'approved' } };
+    }
+  });
+  const result = plain(await world.call(decidePayload({ scope: 'all' })));
+  assert.equal(result.decision, 'allow_once');
+  const decide = world.provider.calls.find((call) => call.name === 'egress.approval.decide');
+  assert.deepEqual(plain(decide.params), { approval_id: 'ap-1', decision: 'allow_once', notification_channel: 'ui' });
+});
+
+test('decide reports no_longer_pending and unsupported decisions without submitting', async () => {
+  const gone = makeWorld({ onRequest: () => pendingResponse([]) });
+  assert.deepEqual(plain(await gone.call(decidePayload())), { ok: true, status: 'no_longer_pending' });
+  assert.deepEqual(gone.provider.calls.map((call) => call.name), ['egress.approvals']);
+
+  for (const entry of [
+    { item: approvalItem({ payload: { type: 'connector' } }), scope: 'network' },
+    { item: approvalItem({ payload: { type: 'browser_checkout' } }), scope: 'all' },
+    { item: approvalItem({ payload: { type: 'teleport' } }), scope: 'all' },
+    { item: approvalItem({ request_expires_at_ms: Date.now() - 1 }), scope: 'all' },
+    { item: approvalItem({ decision_options: [{ kind: 'deny' }] }), scope: 'all' }
+  ]) {
+    const world = makeWorld({ onRequest: () => pendingResponse([entry.item]) });
+    const result = plain(await world.call(decidePayload({ scope: entry.scope })));
+    assert.deepEqual(result, { ok: false, code: 'unsupported_decision' });
+    assert.deepEqual(world.provider.calls.map((call) => call.name), ['egress.approvals']);
+  }
+});
+
+test('decide stops with gateway_changed when the chat switched during the list call', async () => {
+  const world = makeWorld({
+    onRequest: (name) => {
+      if (name === 'egress.approvals') {
+        world.provider.vmName = 'vm-2';
+        return pendingResponse([approvalItem()]);
+      }
+      return { approval: { approval_id: 'ap-1', status: 'approved' } };
+    }
+  });
+  assert.deepEqual(plain(await world.call(decidePayload())), { ok: false, code: 'gateway_changed' });
+  assert.deepEqual(world.provider.calls.map((call) => call.name), ['egress.approvals']);
+
+  const swapped = makeWorld({
+    onRequest: (name) => {
+      if (name === 'egress.approvals') {
+        swapped.provider.sendRequest = async () => ({ approval: { approval_id: 'ap-1', status: 'approved' } });
+        return pendingResponse([approvalItem()]);
+      }
+      return {};
+    }
+  });
+  assert.deepEqual(plain(await swapped.call(decidePayload())), { ok: false, code: 'gateway_changed' });
+});
+
+test('decide refuses stale authority and wrong origins or scopes', async () => {
+  for (const authorizedUntil of [Date.now() - 1, undefined, Number.NaN, Infinity]) {
+    const world = makeWorld({ onRequest: () => pendingResponse([approvalItem()]) });
+    assert.deepEqual(plain(await world.call(decidePayload({ authorizedUntil }))), { ok: false, code: 'authorization_expired' });
+    assert.deepEqual(world.provider.calls.map((call) => call.name), ['egress.approvals']);
+  }
+  const world = makeWorld({ onRequest: () => pendingResponse([approvalItem()]) });
+  world.win.location.origin = 'https://example.com';
+  assert.deepEqual(plain(await world.call(decidePayload())), { ok: false, code: 'wrong_origin' });
+  assert.equal((world.provider.calls || []).length, 0);
+  assert.deepEqual(plain(await world.call(decidePayload({ scope: 'everything' }))), { ok: false, code: 'invalid_scope' });
+});
+
+test('decide confirms through a read-back and rejects inconclusive results', async () => {
+  const readback = makeWorld({
+    onRequest: (name) => {
+      if (name === 'egress.approvals') return pendingResponse([approvalItem()]);
+      if (name === 'egress.approval.decide') return {};
+      if (name === 'egress.approval') return { approval: { approval_id: 'ap-1', status: 'approved' } };
+      return {};
+    }
+  });
+  assert.deepEqual(plain(await readback.call(decidePayload())), { ok: true, status: 'approved', decision: 'allow_always' });
+  assert.deepEqual(readback.provider.calls.map((call) => call.name),
+    ['egress.approvals', 'egress.approval.decide', 'egress.approval']);
+
+  for (const reply of [
+    undefined,
+    { approval: { approval_id: 'ap-1', status: 'timed_out' } },
+    { approval: { approval_id: 'someone-else', status: 'approved' } }
+  ]) {
+    const world = makeWorld({
+      onRequest: (name) => {
+        if (name === 'egress.approvals') return pendingResponse([approvalItem()]);
+        if (name === 'egress.approval.decide') return reply;
+        return reply;
+      }
+    });
+    assert.deepEqual(plain(await world.call(decidePayload())), { ok: false, code: 'approval_not_confirmed' });
+  }
+});
+
+test('decide reports rpc_failed when the page request throws', async () => {
+  const world = makeWorld({ onRequest: () => { throw new Error('boom'); } });
+  assert.deepEqual(plain(await world.call(decidePayload())), { ok: false, code: 'rpc_failed' });
 });

@@ -93,7 +93,8 @@
     POPUP_DIAGNOSTICS: 'popup-diagnostics',
     POPUP_RECONCILE: 'popup-reconcile',
     POPUP_CLEAR_UNREAD: 'popup-clear-unread',
-    POPUP_PROBE: 'popup-probe'
+    POPUP_PROBE: 'popup-probe',
+    POPUP_AUTO_APPROVE_PROBE: 'popup-auto-approve-probe'
   });
 
   const STORAGE_KEY = Object.freeze({
@@ -102,6 +103,7 @@
     SEEN: 'seenEvents',
     THREAD_NAMES: 'threadNameMap',
     CUSTOM_SOUNDS: 'customSounds',
+    AUTO_APPROVE_STATE: 'autoApproveState',
     SESSION_STATE: 'runtimeState'
   });
 

@@ -100,6 +100,14 @@ button:hover { filter: brightness(1.1); }
 
 .onboarding { border-color: var(--accent); }
 
+.confirm {
+  border: 1px solid var(--warn);
+  border-radius: 8px;
+  padding: 8px;
+  margin: 8px 0;
+  background: rgba(245, 158, 11, 0.08);
+}
+
 ul.list { list-style: none; padding: 0; margin: 0; font-size: 12px; }
 ul.list li {
   padding: 4px 0;

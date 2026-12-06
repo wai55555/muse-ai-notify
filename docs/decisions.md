@@ -7,7 +7,7 @@ Phase 0（`docs/phase0-probes.md`）または仕様レビューで確定した�
 
 | U | 論点 | 採用値 | 実装箇所 | 状態 |
 |---|---|---|---|---|
-| U-1 | 生成時間しきい値の配分と既定値 | **既定 0（しきい値なし＝すべての完了で通知）** / 承認は適用なし。設定で返信・背景に 1 秒以上を指定可能（ユーザー決定。仕様の叩き台 5 秒から変更） | `settings.typeDefaults`, `config.thresholds`, popup の種別設定 | 確定（ユーザー決定。P-15 で必要なら再検討）。設定スキーマ v2 で、旧既定 5 秒の保存値は 0 へ移行する |
+| U-1 | 生成時間しきい値の配分と既定値 | **既定 0（しきい値なし＝すべての完了で通知）** / 承認は適用なし。設定で返信・背景に 1 秒以上を指定可能（ユーザー決定。仕様の叩き台 5 秒から変更） | `settings.typeDefaults`, `config.thresholds`, popup の種別設定 | 確定（ユーザー決定。P-15 で必要なら再検討）。設定スキーマ v3 で、旧既定 5 秒の保存値は 0 へ移行する |
 | U-2 | しきい値の計測区間に承認待ちを含めるか | 含めない（承認出現で park、決定で再開） | `state-machine.addApprovals` / `removeApprovals`, `config.thresholds.parkDuringApproval` | 未確定（P-4） |
 | U-3 | MIN_DELTA 型の第 2 軸 | 併用しない | `config.thresholds.useMinDelta=false` | 未確定 |
 | U-4 | 完了系の自動消去秒数・dismissOnReturn・失敗系の扱い | 5 秒。dismissOnReturn は未実装。失敗系も 5 秒で消す | `config.notification.completionClearMs` / `failureClearMs`, `core.emitNotification` | 未確定 |
@@ -40,3 +40,16 @@ Phase 0（`docs/phase0-probes.md`）または仕様レビューで確定した�
    （形・セレクタ）を更新する。
 3. この表の「状態」を「確定（P-xx）」に変え、根拠を書く。
 4. `npm test` を通し、必要なら `test/fixtures/muse-dom.js` を実測に合わせる。
+
+## v1.1 自動承認の未決事項（U-A1〜U-A5）
+
+仕様書 `doc/muse-notify-auto-approve-v1.1-spec.md` §12 の扱い。実装は U-A1 の現行案のみ
+採用し、その他は独断で確定していない。
+
+| U | 状態 |
+|---|---|
+| U-A1 | 仕様の現行案どおり実装（サーバ提示＋許可リスト内 scope の `allow_always` を採用） |
+| U-A2 | 3 値目の scope は追加しない（2 値のまま） |
+| U-A3 | **未決**。有効中の常時表示（バッジ色・バナー等）の具体形は実装せず、popup の自動承認セクションの状態表示まで |
+| U-A4 | **未実施**。v1.1.0 はストア未提出（説明文・プライバシー表記のドラフトのみ更新） |
+| U-A5 | **未決**。自動承認成功時の控えめな完了通知は、仕様の REQ-A7.2 に従い出さない |

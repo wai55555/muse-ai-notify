@@ -63,17 +63,21 @@ test('offscreen is used only for AUDIO_PLAYBACK (REQ-6.1)', () => {
   assert.equal(/AudioContext/.test(content), false);
 });
 
-test('read-only boundary: no mutating RPC names in the source (REQ-0.5)', () => {
+test('mutating RPC names are allow-listed to the auto-approve decide path (REQ-A0.3)', () => {
   const files = walkJs('src', []);
-  const forbidden = [
-    'egress.approval.decide',
-    'egress.permissions',
-    'allow_always',
-    'tabs.reload'
-  ];
+  const decideFiles = files.filter((file) => {
+    const code = fs.readFileSync(path.join(ROOT, file), 'utf8');
+    return code.includes('egress.approval.decide');
+  });
+  assert.deepEqual(decideFiles, ['src/main-world/provider-rpc.js']);
+  const allowAlwaysFiles = files.filter((file) => {
+    const code = fs.readFileSync(path.join(ROOT, file), 'utf8');
+    return code.includes('allow_always');
+  });
+  assert.deepEqual(allowAlwaysFiles.sort(), ['src/main-world/provider-rpc.js', 'src/shared/i18n.js']);
   for (const file of files) {
     const code = fs.readFileSync(path.join(ROOT, file), 'utf8');
-    for (const token of forbidden) {
+    for (const token of ['egress.permissions', 'tabs.reload', 'chrome.tabs.reload']) {
       assert.equal(code.includes(token), false, `${file} に ${token} が含まれる`);
     }
   }
@@ -198,4 +202,23 @@ test('manifest strings are localized for English and Japanese (_locales)', () =>
   assert.match(messagesByLocale.ja.extDescription.message, /[ぁ-んァ-ヶ一-龠]/, 'Japanese description is Japanese');
   assert.match(messagesByLocale.en.extDescription.message, /^Unofficial muse\.ai helper/, 'English description present');
   assert.match(messagesByLocale.ja.extName.message, /非公式/);
+});
+
+test('v1.1.0 version and third-party attribution are present', () => {
+  assert.equal(manifest.version, '1.1.0');
+  const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.version, manifest.version);
+  const notices = fs.readFileSync(path.join(ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
+  assert.ok(notices.includes('Tompes/muse-auto-approve'));
+  assert.ok(notices.includes('Copyright (c) 2026 Tompes'));
+  assert.ok(notices.includes('3b43ba8'));
+  assert.ok(notices.includes('MIT License'));
+  assert.ok(notices.includes('Permission is hereby granted'));
+});
+
+test('the v1.1 specification is tracked as received and no permissions were added', () => {
+  assert.ok(fs.existsSync(path.join(ROOT, 'doc/muse-notify-auto-approve-v1.1-spec.md')));
+  assert.deepEqual(manifest.permissions.slice().sort(),
+    ['alarms', 'notifications', 'offscreen', 'scripting', 'storage']);
+  assert.deepEqual(manifest.host_permissions, ['https://muse.ai/*']);
 });

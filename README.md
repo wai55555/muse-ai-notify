@@ -11,9 +11,15 @@ A Chrome extension (Manifest V3) that observes **muse.ai** and adds:
    quota, refusal, delivery unconfirmed, type mismatch, system cancellation, stalled).
 2. **Sidebar status** — a shape-and-color marker on each side-chat row for
    running / waiting-for-approval / done-unread (idle rows show nothing).
-3. **Visual channels** — toolbar badge (unread count, or "!" on detection errors), tooltip,
+3. **Automatic approval (opt-in, default OFF)** — when you explicitly enable it, the extension
+   can approve eligible muse.ai approval requests (network, or all non-payment types) without
+   waiting for you. It only uses the page's existing connection, never clicks the DOM, never
+   denies, never invents a scope, and always excludes checkout/payment requests. The switch is
+   off after installation and after updates; every enable requires a risk confirmation. See
+   [the v1.1 specification](doc/muse-notify-auto-approve-v1.1-spec.md).
+4. **Visual channels** — toolbar badge (unread count, or "!" on detection errors), tooltip,
    and a favicon dot on the attributed tab.
-4. **Settings and self-diagnostics** — per-kind sound/volume/foreground/visual/threshold/priority,
+5. **Settings and self-diagnostics** — per-kind sound/volume/foreground/visual/threshold/priority,
    mute (global or timed), test fire, health, playback attempts, suppression reasons, masked
    diagnostics copy, and a Phase 0 probe. The UI follows the browser language
    (Japanese for `ja*`, English otherwise); notification copy does the same.
@@ -23,9 +29,11 @@ A Chrome extension (Manifest V3) that observes **muse.ai** and adds:
 
 <p align="center"><img src="docs/images/popup.png" alt="Popup: per-kind settings" width="380"></p>
 
-> **Unofficial.** Not affiliated with Meta or muse.ai. The extension is read-only with respect
-> to muse.ai: it never approves requests, never changes permissions, and never sends
-> conversation content anywhere.
+> **Unofficial.** Not affiliated with Meta or muse.ai. By default the extension only observes
+> muse.ai (read-only). Automatic approval is opt-in and, while enabled, submits only
+> server-offered decisions for eligible requests through the page's existing connection. It
+> never sends conversation content anywhere, never changes permissions, and never synthesizes
+> clicks.
 
 ## Install (development)
 
@@ -36,6 +44,10 @@ A Chrome extension (Manifest V3) that observes **muse.ai** and adds:
 
 Chrome 116 or newer. No build step, no npm dependencies.
 
+Automatic approval is **off by default**. To use it, open the popup, read the risk
+confirmation, and enable it explicitly. The scope is either **network only** or **all except
+payments**; checkout/payment requests are always excluded.
+
 ## How it works
 
 - **Service worker** — state machine, dedupe journal, notifications, badge, health, settings.
@@ -43,8 +55,9 @@ Chrome 116 or newer. No build step, no npm dependencies.
   while active, sidebar painting with `::after` (row `textContent` is never modified),
   favicon/title flags. It makes no decisions.
 - **MAIN-world function** — injected with `chrome.scripting.executeScript` to discover the
-  page's RPC provider, subscribe to push wakes, and read pending approvals (read-only). When
-  the provider cannot be found, a React Query **bridge** is used instead.
+  page's RPC provider, subscribe to push wakes, and read pending approvals. The only write
+  operation is `decide-approval`, used solely by an opt-in automatic-approval run; when the
+  provider cannot be found, a React Query **bridge** is used for read-only approvals.
 - **Offscreen document** — sound only (`AUDIO_PLAYBACK`): Web Audio preset synthesis and
   IndexedDB blobs for custom sounds.
 
@@ -57,7 +70,7 @@ anchors are absent, and an orphaned content script is reinjected without reloadi
 | Permission | Why |
 | --- | --- |
 | `storage` | settings, dedupe journal, thread-name map |
-| `scripting` | read the open muse.ai page (MAIN-world read-only RPC) |
+| `scripting` | read the open muse.ai page (MAIN-world RPC); the only write is the opt-in `decide-approval` |
 | `alarms` | periodic rescan (about 30 s) |
 | `notifications` | desktop notifications |
 | `offscreen` | play notification sounds |
@@ -83,16 +96,20 @@ only (`chrome.storage` and IndexedDB). See [PRIVACY.md](PRIVACY.md).
 ## Testing
 
 ```bash
-npm test                # 163 tests, Node's built-in runner, no dependencies
+npm test                # 193 tests, Node's built-in runner, no dependencies
 npm run test:coverage   # V8 coverage
 node tools/make_fixture_html.js   # regenerate the Chrome smoke fixture
 ```
 
 The suite covers the state machine, dedupe, aggregation, foreground suppression, notification
 planning, badge, masking, selectors, content observation, service-worker glue, offscreen audio,
-the popup UI, manifest invariants, MAIN-world self-containment, and an end-to-end pipeline.
+the popup UI, manifest invariants, MAIN-world self-containment, automatic-approval decisions and
+runs, and an end-to-end pipeline.
 
-- [docs/manual-tests.md](docs/manual-tests.md) — real-device checklist mapped to the spec.
+- [docs/manual-tests.md](docs/manual-tests.md) — real-device checklist mapped to the spec
+  (including the v1.1 automatic-approval items, currently unverified).
+- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — MIT attribution for the automatic-approval
+  logic adapted from Tompes/muse-auto-approve at commit 3b43ba8.
 - [docs/chrome-smoke.md](docs/chrome-smoke.md) — headless Chrome + DevTools protocol smoke run.
 
 ## Repository layout
@@ -105,7 +122,7 @@ src/content/content.js        observation, wake relay, sidebar/visual painting
 src/background/               service worker, state machine driving, notifications, audio
 src/offscreen/                sound-only offscreen document
 src/popup/                    popup UI
-test/                         fake Chrome / fake DOM harness and 163 tests
+test/                         fake Chrome / fake DOM harness and 193 tests
 tools/                        icon generator and fixture generator
 docs/                         design records, probes, manual tests, Web Store notes
 doc/                          the v1 specification (Japanese)

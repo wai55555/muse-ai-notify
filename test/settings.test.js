@@ -133,9 +133,9 @@ test('notifies for short replies by default (threshold 0, user decision)', () =>
   assert.equal(withThreshold.types.reply.minDurationMs, 15000);
 });
 
-test('migrates the v1 default threshold (5s) to the new default (0) (settings schema v2)', () => {
+test('migrates the v1 default threshold (5s) to the new default (0) (settings schema v3)', () => {
   const Muse = load();
-  assert.equal(Muse.settings.VERSION, 2);
+  assert.equal(Muse.settings.VERSION, 3);
 
   const migrated = Muse.settings.normalize({
     version: 1,
@@ -148,7 +148,7 @@ test('migrates the v1 default threshold (5s) to the new default (0) (settings sc
   assert.equal(migrated.types.reply.minDurationMs, 0);
   assert.equal(migrated.types.background.minDurationMs, 0);
   assert.equal(migrated.types.reply.volume, 0.4, '他の設定は保持する');
-  assert.equal(migrated.version, 2);
+  assert.equal(migrated.version, 3);
 
   const explicit = Muse.settings.normalize({
     version: 1,
@@ -156,4 +156,21 @@ test('migrates the v1 default threshold (5s) to the new default (0) (settings sc
   });
   assert.equal(explicit.types.reply.minDurationMs, 15000);
   assert.equal(explicit.types.background.minDurationMs, 3000);
+});
+
+test('auto-approve settings default OFF and normalize invalid scopes to network (schema v3)', () => {
+  const Muse = load();
+  const defaults = Muse.settings.defaults();
+  assert.equal(Muse.settings.VERSION, 3);
+  assert.deepEqual(plain(defaults.global.autoApprove), { enabled: false, scope: 'network' });
+
+  const enabled = Muse.settings.normalize({ global: { autoApprove: { enabled: true, scope: 'all' } } });
+  assert.deepEqual(plain(enabled.global.autoApprove), { enabled: true, scope: 'all' });
+
+  const broken = Muse.settings.normalize({ global: { autoApprove: { enabled: 'yes', scope: 'everything' } } });
+  assert.deepEqual(plain(broken.global.autoApprove), { enabled: false, scope: 'network' });
+
+  const missing = Muse.settings.normalize({ global: { enabled: true } });
+  assert.deepEqual(plain(missing.global.autoApprove), { enabled: false, scope: 'network' });
+  assert.equal(missing.version, 3);
 });

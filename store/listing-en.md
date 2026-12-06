@@ -15,12 +15,13 @@ Muse Notify is an unofficial companion for muse.ai. It watches the muse.ai tab y
 - **Reply completion** — a sound and a desktop notification when a reply finishes. Short replies are included by default; the minimum generation time is configurable.
 - **Approval requests** — an immediate notification with the approval type. The notification is cleared when the request is resolved.
 - **Background tasks** — completion of background work, plus a separate failure channel (quota, refusal, delivery unconfirmed, type mismatch, system cancellation, stalled).
+- **Automatic approval (opt-in, default OFF)** — when explicitly enabled, approves eligible muse.ai approval requests (network only, or all non-payment types) through the page's existing connection. It never denies, never invents a scope, never clicks the DOM, and always excludes checkout/payment requests. Every enable requires a risk confirmation.
 - **Sidebar status** — running / waiting-for-approval / done-unread markers on side-chat rows, drawn with CSS pseudo-elements. The page text is never modified.
 - **Visual channels** — toolbar badge, tooltip, and a favicon dot on the tab that owns the event.
 - **Settings** — per-kind sound, volume, foreground sound/balloon, visual notifications, minimum generation time, priority, global or timed mute, custom sounds, and test fire.
 - **Diagnostics** — detection health, playback attempts, reasons a notification was suppressed, undetermined sessions, and a masked diagnostics copy. No telemetry.
 
-Privacy: no data collection and no network requests. Conversation content never leaves the page. The extension never approves requests, never changes permissions, and never reloads your tabs. It runs only on `https://muse.ai/*`.
+Privacy: no data collection and no network requests. Conversation content never leaves the page. The extension never changes permissions and never reloads your tabs. Automatic approval is off by default and only submits server-offered decisions while enabled. It runs only on `https://muse.ai/*`.
 
 The extension UI follows the browser language (Japanese or English).
 

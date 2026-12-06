@@ -33,7 +33,7 @@ Chrome's `--screenshot --window-size` (see `docs/chrome-smoke.md` for the CDP se
 Include only the runtime files:
 
 ```bash
-npm run package   # → dist/muse-notify-1.0.2.zip
+npm run package   # → dist/muse-notify-1.1.0.zip
 ```
 
 `test/`, `docs/`, `store/`, `tools/`, `doc/`, and `.github/` are not part of the package; `_locales/` is.

@@ -1,4 +1,7 @@
-// Popup UI: per-kind settings, mute, tests, onboarding, and diagnostics.
+// Popup UI: per-kind settings, mute, tests, onboarding, diagnostics, and
+// automatic approval. The enable-time risk confirmation and last-event
+// presentation are adapted from Tompes/muse-auto-approve (MIT, Copyright (c)
+// 2026 Tompes, commit 3b43ba8). See THIRD_PARTY_NOTICES.md.
 // The UI language follows the browser UI language: Japanese for `ja*`, English otherwise.
 
 (function startPopup(globalScope) {
@@ -47,6 +50,44 @@
     } catch (err) {
       return '';
     }
+  }
+
+  function autoTypeLabel(type) {
+    const key = 'autoApprove.type_' + String(type || 'unknown');
+    return tr(key) === key ? tr('autoApprove.type_unknown') : tr(key);
+  }
+
+  function autoCodeLabel(code) {
+    if (!code) return '';
+    const key = 'autoApprove.code_' + String(code);
+    return tr(key) === key ? String(code) : tr(key);
+  }
+
+  function autoDecisionLabel(decision) {
+    if (!decision) return '';
+    const key = 'autoApprove.decision_' + String(decision);
+    return tr(key) === key ? String(decision) : tr(key);
+  }
+
+  function autoScopeLabel(scope) {
+    return tr(scope === 'all' ? 'autoApprove.scopeAll' : 'autoApprove.scopeNetwork');
+  }
+
+  function describeAutoEvent(event) {
+    if (!event) return tr('autoApprove.lastNone');
+    const time = event.at ? formatTime(event.at) : '';
+    if (event.status === 'approved') {
+      return tr('autoApprove.lastApproved', {
+        time,
+        type: autoTypeLabel(event.type),
+        decision: autoDecisionLabel(event.decision)
+      });
+    }
+    if (event.status === 'connected') return tr('autoApprove.lastConnected', { time });
+    if (event.status === 'waiting') {
+      return tr('autoApprove.lastWaiting', { time, code: autoCodeLabel(event.code) });
+    }
+    return tr('autoApprove.lastFailed', { time, code: autoCodeLabel(event.code) });
   }
 
   function send(message) {
@@ -107,6 +148,7 @@
     if (!state) return;
     renderHeader();
     renderOnboarding();
+    renderAutoApprove();
     renderTabs();
     renderPanel();
     renderCustomSounds();
@@ -156,6 +198,18 @@
       const hasWanted = Array.from(select.options).some((option) => option.value === wanted);
       select.value = hasWanted ? wanted : (state.presets || [])[0] || '';
     }
+  }
+
+  function renderAutoApprove() {
+    const auto = (state.settings.global && state.settings.global.autoApprove)
+      || { enabled: false, scope: 'network' };
+    $('auto-approve-enabled').checked = auto.enabled === true;
+    $('auto-approve-scope').value = auto.scope === 'all' ? 'all' : 'network';
+    $('auto-approve-warning').classList.toggle('hidden', auto.scope !== 'all');
+    const autoState = state.autoApproveState || {};
+    $('auto-approve-total').textContent = String(autoState.approvedTotal || 0);
+    $('auto-approve-last').textContent = describeAutoEvent(autoState.lastEvent || null);
+    $('auto-approve-confirm').classList.add('hidden');
   }
 
   function renderTabs() {
@@ -505,6 +559,18 @@
     await refresh();
   }
 
+  async function saveAutoApprove(enabled, scope) {
+    const next = Muse.settings.normalize(state.settings);
+    next.global.autoApprove = {
+      enabled: enabled === true,
+      scope: scope === 'all' ? 'all' : 'network'
+    };
+    state.settings = next;
+    const response = await send({ type: MSG.POPUP_SET_SETTINGS, settings: next });
+    if (response && response.ok) state.settings = response.settings;
+    await refresh();
+  }
+
   function bindStaticHandlers() {
     $('enabled-all').addEventListener('change', async (event) => {
       const next = Muse.settings.normalize(state.settings);
@@ -512,6 +578,47 @@
       state.settings = next;
       await send({ type: MSG.POPUP_SET_SETTINGS, settings: next });
       await refresh();
+    });
+    $('auto-approve-enabled').addEventListener('change', async (event) => {
+      const current = !!(state.settings.global.autoApprove && state.settings.global.autoApprove.enabled);
+      if (event.target.checked && !current) {
+        // REQ-A8.2: every enable requires an explicit confirmation.
+        event.target.checked = false;
+        $('auto-approve-risk').textContent = tr('autoApprove.risk', {
+          scope: autoScopeLabel($('auto-approve-scope').value)
+        });
+        $('auto-approve-confirm').classList.remove('hidden');
+        return;
+      }
+      await saveAutoApprove(event.target.checked, $('auto-approve-scope').value);
+    });
+    $('auto-approve-scope').addEventListener('change', async () => {
+      const auto = state.settings.global.autoApprove || { enabled: false };
+      await saveAutoApprove(auto.enabled === true, $('auto-approve-scope').value);
+    });
+    $('auto-approve-accept').addEventListener('click', async () => {
+      $('auto-approve-confirm').classList.add('hidden');
+      $('auto-approve-enabled').checked = true;
+      await saveAutoApprove(true, $('auto-approve-scope').value);
+    });
+    $('auto-approve-cancel').addEventListener('click', () => {
+      $('auto-approve-confirm').classList.add('hidden');
+      $('auto-approve-enabled').checked = false;
+    });
+    $('auto-approve-probe').addEventListener('click', async () => {
+      $('auto-approve-probe-result').textContent = tr('autoApprove.probeRunning');
+      const response = await send({ type: MSG.POPUP_AUTO_APPROVE_PROBE });
+      const result = response && response.result;
+      if (result && result.ok && result.probe) {
+        $('auto-approve-probe-result').textContent = tr('autoApprove.probeResult', {
+          pending: result.probe.pending,
+          eligible: result.probe.eligible
+        });
+      } else {
+        $('auto-approve-probe-result').textContent = tr('autoApprove.probeFailed', {
+          code: autoCodeLabel(result && result.code)
+        });
+      }
     });
     $('mute-all').addEventListener('change', async (event) => {
       await send({ type: MSG.POPUP_MUTE, action: event.target.checked ? 'all-on' : 'all-off' });

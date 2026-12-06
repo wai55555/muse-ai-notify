@@ -162,18 +162,20 @@
         surface: item.surface || null
       });
       added += 1;
-      effects.push({
-        type: 'notify',
-        kind: KIND.APPROVAL,
-        at,
-        conversationId: session.conversationId,
-        dedupeKey: event.dedupeKeyFor ? event.dedupeKeyFor(item) : null,
-        eventId: item.id,
-        approvalType: item.type || 'unknown',
-        thresholdMet: true,
-        durationMs: 0,
-        count: 1
-      });
+      if (event.silent !== true) {
+        effects.push({
+          type: 'notify',
+          kind: KIND.APPROVAL,
+          at,
+          conversationId: session.conversationId,
+          dedupeKey: event.dedupeKeyFor ? event.dedupeKeyFor(item) : null,
+          eventId: item.id,
+          approvalType: item.type || 'unknown',
+          thresholdMet: true,
+          durationMs: 0,
+          count: 1
+        });
+      }
     }
     if (added === 0) return effects;
     if (session.run && session.run.parkedAt === null && cfg && cfg.thresholds && cfg.thresholds.parkDuringApproval) {
