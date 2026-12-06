@@ -91,7 +91,9 @@
       includeWaiting: false,
       muteMarker: false,
       errorColor: '#dc2626',
-      countColor: '#2563eb'
+      countColor: '#2563eb',
+      autoApproveColor: '#7c3aed',
+      autoApproveMarker: 'A'
     },
 
     health: {

@@ -231,3 +231,55 @@ test('diagnostics masking keeps semantic versions for build identification', () 
   assert.equal(Muse.masking.maskString('1.0.0-beta'), '<str:10>');
   assert.equal(Muse.masking.maskString('1234567890'), '<number>');
 });
+
+test('the badge marks automatic approval while keeping counts and error priority (U-A3 A)', () => {
+  const Muse = load();
+  const base = Muse.settings.defaults();
+  const enabled = Muse.settings.normalize({
+    global: { autoApprove: { enabled: true, scope: 'all' } }
+  });
+  const onlyAuto = Muse.badge.compute({
+    sessions: [],
+    healthByTab: {},
+    settings: enabled,
+    config: Muse.config,
+    lang: 'ja'
+  });
+  assert.equal(onlyAuto.text, 'A');
+  assert.equal(onlyAuto.color, Muse.config.badge.autoApproveColor);
+  assert.ok(onlyAuto.title.indexOf('自動承認') !== -1);
+
+  const withCount = Muse.badge.compute({
+    sessions: [{ conversationId: 'c1', state: 'done-unread' }],
+    healthByTab: {},
+    settings: enabled,
+    config: Muse.config,
+    lang: 'ja'
+  });
+  assert.equal(withCount.text, '1');
+  assert.equal(withCount.color, Muse.config.badge.autoApproveColor);
+  assert.ok(withCount.title.indexOf('自動承認') !== -1);
+  assert.ok(withCount.title.indexOf('1') !== -1);
+
+  const withIssue = Muse.badge.compute({
+    sessions: [{ conversationId: 'c1', state: 'done-unread' }],
+    healthByTab: { 7: { code: 'selector-missing' } },
+    settings: enabled,
+    config: Muse.config,
+    lang: 'ja'
+  });
+  assert.equal(withIssue.text, '!');
+  assert.equal(withIssue.color, Muse.config.badge.errorColor);
+  assert.ok(withIssue.title.indexOf('自動承認') !== -1);
+  assert.ok(withIssue.title.indexOf('検出異常') !== -1);
+
+  const disabled = Muse.badge.compute({
+    sessions: [],
+    healthByTab: {},
+    settings: base,
+    config: Muse.config,
+    lang: 'ja'
+  });
+  assert.equal(disabled.text, '');
+  assert.equal(disabled.color, Muse.config.badge.countColor);
+});

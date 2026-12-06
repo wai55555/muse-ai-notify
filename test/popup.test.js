@@ -370,3 +370,21 @@ test('English UI includes the auto-approve section', async () => {
   assert.equal(ui.doc.querySelector('[data-i18n="ui.autoApprove.enable"]').textContent, 'Enable automatic approval');
   assert.equal(ui.doc.getElementById('auto-approve-scope').options[0].textContent, 'Network only');
 });
+
+test('an enabled auto-approve setting shows a persistent popup banner (U-A3 A)', async () => {
+  const sandbox = createSandbox({});
+  const settings = sandbox.Muse.settings.defaults();
+  settings.global.autoApprove = { enabled: true, scope: 'all' };
+  const ui = loadPopup({ state: { settings } });
+  await settle();
+  const banner = ui.doc.getElementById('auto-approve-banner');
+  assert.equal(banner.classList.contains('hidden'), false);
+  assert.ok(banner.textContent.indexOf('自動承認: 有効') !== -1, banner.textContent);
+  assert.ok(banner.textContent.indexOf('決済を除くすべて') !== -1, banner.textContent);
+});
+
+test('the auto-approve banner is hidden while disabled', async () => {
+  const ui = loadPopup();
+  await settle();
+  assert.equal(ui.doc.getElementById('auto-approve-banner').classList.contains('hidden'), true);
+});

@@ -32,12 +32,19 @@
       const entry = healthByTab[tabId];
       return entry && entry.code && entry.code !== Muse.constants.HEALTH_CODE.OK;
     }).length;
+    const auto = settings.global && settings.global.autoApprove;
+    const autoOn = !!(auto && auto.enabled);
+    const autoScope = Muse.i18n.t(auto && auto.scope === 'all'
+      ? 'ui.autoApprove.scopeAll' : 'ui.autoApprove.scopeNetwork', null, lang);
+    const autoTitle = autoOn ? Muse.i18n.t('badge.autoApprove', { scope: autoScope }, lang) : '';
+    const withAuto = (title) => (autoOn ? autoTitle + ' · ' + title : title);
+    const autoColor = cfg.autoApproveColor || '#7c3aed';
 
     if (issueCount > 0) {
       return {
         text: '!',
         color: cfg.errorColor,
-        title: Muse.i18n.t('badge.title.issue', { n: issueCount }, lang),
+        title: withAuto(Muse.i18n.t('badge.title.issue', { n: issueCount }, lang)),
         unread,
         waiting,
         issues: issueCount
@@ -45,6 +52,17 @@
     }
     const count = unread + (cfg.includeWaiting ? waiting : 0);
     if (count <= 0) {
+      if (autoOn) {
+        // U-A3 option A: keep an always-visible marker when there is no count.
+        return {
+          text: cfg.autoApproveMarker || 'A',
+          color: autoColor,
+          title: autoTitle,
+          unread,
+          waiting,
+          issues: 0
+        };
+      }
       return {
         text: '',
         color: cfg.countColor,
@@ -56,8 +74,8 @@
     }
     return {
       text: count > 99 ? '99+' : String(count),
-      color: cfg.countColor,
-      title: Muse.i18n.t('badge.title.count', { n: count }, lang),
+      color: autoOn ? autoColor : cfg.countColor,
+      title: withAuto(Muse.i18n.t('badge.title.count', { n: count }, lang)),
       unread,
       waiting,
       issues: 0

@@ -209,6 +209,14 @@
     const autoState = state.autoApproveState || {};
     $('auto-approve-total').textContent = String(autoState.approvedTotal || 0);
     $('auto-approve-last').textContent = describeAutoEvent(autoState.lastEvent || null);
+    const banner = $('auto-approve-banner');
+    if (auto.enabled === true) {
+      banner.textContent = tr('autoApprove.banner', { scope: autoScopeLabel(auto.scope) });
+      banner.classList.remove('hidden');
+    } else {
+      banner.textContent = '';
+      banner.classList.add('hidden');
+    }
     $('auto-approve-confirm').classList.add('hidden');
   }
 
