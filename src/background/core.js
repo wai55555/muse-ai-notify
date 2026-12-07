@@ -656,7 +656,11 @@
       let dirty = false;
       for (const effect of effects) {
         if (effect.type === 'notify') {
-          await dispatchNotify(effect, sourceEvent);
+          const notifyEffect = !effect.dedupeKey && sourceEvent
+            && sourceEvent.type === 'busy-tick' && sourceEvent.dedupeKey
+            ? Object.assign({}, effect, { dedupeKey: sourceEvent.dedupeKey })
+            : effect;
+          await dispatchNotify(notifyEffect, sourceEvent);
         } else if (effect.type === 'approval-resolved') {
           await clearApprovalNotifications(effect.ids);
           for (const id of effect.ids) {
@@ -1155,7 +1159,13 @@
 
       const busyRun = currentSession().run;
       if (busyRun && (snap.at - busyRun.startedAt) > cfg.reply.busyUpperBoundMs) {
-        await applyEvent(conversationId, { type: 'busy-tick', at: snap.at, limitMs: cfg.reply.busyUpperBoundMs });
+        const stalledEventId = 'stalled:' + (busyRun.startedAt || 0);
+        await applyEvent(conversationId, {
+          type: 'busy-tick',
+          at: snap.at,
+          limitMs: cfg.reply.busyUpperBoundMs,
+          dedupeKey: Muse.dedupe.failure(conversationId, 'stalled', stalledEventId)
+        });
       }
 
       if (rpcRouteUnavailable(tabId)) {
@@ -1696,6 +1706,7 @@
 
     async function scan(trigger) {
       await init();
+      await expireStaleRuns();
       const tabs = await museTabs();
       const liveIds = {};
       const respondedIds = {};
@@ -1769,10 +1780,13 @@
         await rpcTick(leader, trigger || 'scan');
       }
       for (const entry of collected) {
-        await handleSnapshot(entry.tabId, entry.snapshot);
+        try {
+          await handleSnapshot(entry.tabId, entry.snapshot);
+        } catch (err) {
+          // Keep a broken tab from stopping the rest of the scan.
+        }
       }
 
-      await expireStaleRuns();
       await expireMuteIfNeeded();
       flushStaleAggregations();
       await refreshUi();

@@ -237,3 +237,73 @@ test('expire-run leaves a run within the busy limit untouched', () => {
   assert.equal(Muse.stateMachine.displayState(result.session), 'running');
   assert.equal(result.effects.length, 0);
 });
+
+test('a run ended by stall or silent expiry keeps its start for the next busy signal', () => {
+  const Muse = load();
+  const limit = 30 * 60 * 1000;
+  const start = 1_000_000;
+
+  for (const endType of ['busy-tick', 'expire-run']) {
+    let result = Muse.stateMachine.reduce(Muse.stateMachine.createSession('c1'), {
+      type: 'run-start', at: start, kind: 'reply'
+    }, Muse.config);
+    result = Muse.stateMachine.reduce(result.session, {
+      type: endType, at: start + limit + 1, limitMs: limit
+    }, Muse.config);
+    assert.equal(result.session.run, null);
+    assert.equal(result.session.lastRunStartedAt, start, endType);
+
+    result = Muse.stateMachine.reduce(result.session, {
+      type: 'run-start', at: start + limit + 30_000, kind: 'reply'
+    }, Muse.config);
+    assert.equal(result.session.run.startedAt, start, endType + ' inherits the original start');
+
+    result = Muse.stateMachine.reduce(result.session, {
+      type: 'expire-run', at: start + limit + 60_000, limitMs: limit
+    }, Muse.config);
+    assert.equal(result.session.run, null, endType + ' is cleared again at the original limit');
+  }
+});
+
+test('a completed run clears inherited start and the next turn starts fresh', () => {
+  const Muse = load();
+  const limit = 30 * 60 * 1000;
+  const start = 1_000_000;
+  let result = Muse.stateMachine.reduce(Muse.stateMachine.createSession('c1'), {
+    type: 'run-start', at: start, kind: 'reply'
+  }, Muse.config);
+  result = Muse.stateMachine.reduce(result.session, {
+    type: 'busy-tick', at: start + limit + 1, limitMs: limit
+  }, Muse.config);
+  result = Muse.stateMachine.reduce(result.session, {
+    type: 'complete', at: start + limit + 2_000, kind: 'reply', minDurationMs: 0
+  }, Muse.config);
+  assert.equal(result.session.lastRunStartedAt, null);
+
+  result = Muse.stateMachine.reduce(result.session, {
+    type: 'run-start', at: start + limit + 10_000, kind: 'reply'
+  }, Muse.config);
+  assert.equal(result.session.run.startedAt, start + limit + 10_000);
+});
+
+test('stalled inheritance keeps the same event id for dedupe', () => {
+  const Muse = load();
+  const limit = 30 * 60 * 1000;
+  const start = 1_000_000;
+  let result = Muse.stateMachine.reduce(Muse.stateMachine.createSession('c1'), {
+    type: 'run-start', at: start, kind: 'reply'
+  }, Muse.config);
+  result = Muse.stateMachine.reduce(result.session, {
+    type: 'busy-tick', at: start + limit + 1, limitMs: limit
+  }, Muse.config);
+  const first = result.effects.find((effect) => effect.type === 'notify' && effect.kind === 'failure');
+  result = Muse.stateMachine.reduce(result.session, {
+    type: 'run-start', at: start + limit + 30_000, kind: 'reply'
+  }, Muse.config);
+  result = Muse.stateMachine.reduce(result.session, {
+    type: 'busy-tick', at: start + limit + 31_000, limitMs: limit
+  }, Muse.config);
+  const second = result.effects.find((effect) => effect.type === 'notify' && effect.kind === 'failure');
+  assert.ok(first && second);
+  assert.equal(second.eventId, first.eventId);
+});
