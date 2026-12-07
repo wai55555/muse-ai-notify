@@ -25,6 +25,7 @@
       textStableStartedMs: 1200,
       textStableNotStartedMs: 2500,
       minTextLength: 1,
+      stopAbsentGraceMs: 2000,
       busyUpperBoundMs: 30 * 60 * 1000
     },
 

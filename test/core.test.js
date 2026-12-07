@@ -1544,3 +1544,88 @@ test('share pages are excluded from tab monitoring and probing', async () => {
   });
   assert.deepEqual(plain(await onlyShare.core.probeAutoApprove()), { ok: false, code: 'no_muse_tab' });
 });
+
+test('scan expires stale runs even when one tab snapshot throws', async () => {
+  const bad = snapshot({});
+  Object.defineProperty(bad, 'messages', {
+    get() { throw new Error('snapshot failure'); }
+  });
+  const ctx = setup({
+    tabs: [{ id: 1, url: 'https://muse.ai/c/' + CONV, active: true, windowId: 1 }],
+    local: { settings: autoSettings(false) },
+    tabMessage: (tabId, message) => {
+      if (message.type === 'ping') return { ok: true, snapshot: bad };
+      return { ok: true };
+    }
+  });
+  await ctx.core.init();
+  await ctx.core.applyEvent('ghost', {
+    type: 'run-start', at: 0, kind: 'reply', conversationId: 'ghost'
+  });
+  ctx.clock.value = 31 * 60 * 1000;
+
+  await ctx.scan('test');
+  const ghost = ctx.core.memory.journal.sessions.ghost;
+  assert.equal(ghost.run, null, 'stale run is expired before tab snapshots are handled');
+  assert.equal(ctx.core.memory.snapshotErrors.length, 1);
+  assert.equal(ctx.core.memory.snapshotErrors[0].tabId, 1);
+});
+
+test('a stalled run is notified once when busy-tick repeats after inheritance', async () => {
+  const ctx = setup({ config: { notification: { aggregateWindowMs: 0 } } });
+  await ctx.core.init();
+  await ctx.sendSnapshot(snapshot({ at: 1_000_000, stopActive: 1, runArmed: true, runStartedAt: 1_000_000 }));
+
+  ctx.clock.value = 1_000_000 + 31 * 60 * 1000;
+  await ctx.sendSnapshot(snapshot({ at: ctx.clock.value, stopActive: 1, runArmed: true, runStartedAt: 1_000_000 }));
+  ctx.clock.value += 30_000;
+  await ctx.sendSnapshot(snapshot({ at: ctx.clock.value, stopActive: 1, runArmed: true, runStartedAt: 1_000_000 }));
+
+  const failures = ctx.notificationCreates.filter((entry) => entry.id.indexOf(':failure:') !== -1);
+  assert.equal(failures.length, 1);
+  assert.equal(ctx.audioCalls.length, 1);
+});
+
+test('a new run after a stalled run starts at its own time and completes', async () => {
+  const ctx = setup({ config: { notification: { aggregateWindowMs: 0 } } });
+  await ctx.core.init();
+  await ctx.sendSnapshot(snapshot({ at: 1_000_000, stopActive: 1, runArmed: true, runStartedAt: 1_000_000 }));
+
+  ctx.clock.value = 1_000_000 + 31 * 60 * 1000;
+  await ctx.sendSnapshot(snapshot({ at: ctx.clock.value, stopActive: 1, runArmed: true, runStartedAt: 1_000_000 }));
+  assert.equal(ctx.notificationCreates.filter((entry) => entry.id.indexOf(':failure:') !== -1).length, 1);
+
+  const nextStart = ctx.clock.value + 30_000;
+  ctx.clock.value = nextStart;
+  await ctx.sendSnapshot(snapshot({ at: nextStart, stopActive: 1, runArmed: true, runStartedAt: nextStart }));
+  let session = ctx.core.memory.journal.sessions[CONV];
+  assert.equal(session.run.startedAt, nextStart, 'new run keeps its own start');
+  assert.notEqual(session.run, null, 'new run is not immediately stalled');
+
+  ctx.clock.value = nextStart + 1_000;
+  await ctx.sendSnapshot(snapshot({ at: ctx.clock.value, stopActive: 1, runArmed: true, runStartedAt: nextStart }));
+  assert.notEqual(ctx.core.memory.journal.sessions[CONV].run, null, 'new run remains running');
+
+  ctx.clock.value = nextStart + 10_000;
+  await ctx.sendSnapshot(snapshot({ at: ctx.clock.value, stopActive: 0, runArmed: true, runStartedAt: nextStart }));
+  session = ctx.core.memory.journal.sessions[CONV];
+  assert.equal(session.run, null);
+  assert.equal(ctx.notificationCreates.filter((entry) => entry.id.indexOf(':reply:') !== -1).length, 1);
+  assert.equal(ctx.notificationCreates.filter((entry) => entry.id.indexOf(':failure:') !== -1).length, 1);
+});
+
+test('records a snapshot processing failure without stopping the message path', async () => {
+  const bad = snapshot({ at: 1_000_000 });
+  Object.defineProperty(bad, 'messages', {
+    get() { throw new Error('snapshot failure'); }
+  });
+  const ctx = setup({
+    tabs: [{ id: 1, url: 'https://muse.ai/c/' + CONV, active: true, windowId: 1 }],
+    local: { settings: autoSettings(false) }
+  });
+  await ctx.core.init();
+  await ctx.sendSnapshot(bad);
+  assert.equal(ctx.core.memory.snapshotErrors.length, 1);
+  assert.equal(ctx.core.memory.snapshotErrors[0].tabId, 1);
+  assert.equal(ctx.core.memory.snapshotErrors[0].length, 'snapshot failure'.length);
+});

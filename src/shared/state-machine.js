@@ -18,6 +18,7 @@
       lastCompletionAt: null,
       failure: null,
       undetermined: null,
+      lastRunStartedAt: null,
       lastEventAt: null
     };
   }
@@ -37,6 +38,8 @@
       lastCompletionAt: session.lastCompletionAt,
       failure: session.failure ? Object.assign({}, session.failure) : null,
       undetermined: session.undetermined ? Object.assign({}, session.undetermined) : null,
+      lastRunStartedAt: session.lastRunStartedAt === null || session.lastRunStartedAt === undefined
+        ? null : session.lastRunStartedAt,
       lastEventAt: session.lastEventAt
     };
   }
@@ -71,8 +74,11 @@
       session.run.kinds = session.run.kinds.concat([kind]);
       return { started: false, effects: [] };
     }
+    const inheritedStartedAt = typeof session.lastRunStartedAt === 'number'
+      && session.lastRunStartedAt === at ? session.lastRunStartedAt : null;
+    session.lastRunStartedAt = null;
     session.run = {
-      startedAt: at,
+      startedAt: inheritedStartedAt === null ? at : inheritedStartedAt,
       kinds: [kind],
       parkedMs: 0,
       parkedAt: null,
@@ -213,6 +219,7 @@
     session.failure = { code, at, eventId: event.eventId || null };
     session.run = null;
     session.undetermined = null;
+    session.lastRunStartedAt = null;
     return [
       {
         type: 'notify',
@@ -269,6 +276,7 @@
       }
       case 'complete': {
         effects = completeRun(next, Object.assign({}, evt, { at }), cfg);
+        next.lastRunStartedAt = null;
         break;
       }
       case 'approval-added': {
@@ -284,6 +292,7 @@
           next.unread = false;
           effects = [{ type: 'unread-cleared' }, { type: 'display' }];
         }
+        next.lastRunStartedAt = null;
         break;
       }
       case 'user-stop': {
@@ -293,6 +302,7 @@
           effects = [{ type: 'suppressed', reason: SUPPRESS.STOPPED_BY_USER, kind: KIND.REPLY, at }, { type: 'display' }];
         }
         next.lostByUserStop = true;
+        next.lastRunStartedAt = null;
         break;
       }
       case 'failure': {
@@ -314,13 +324,16 @@
       }
       case 'busy-tick': {
         if (next.run && (at - next.run.startedAt) > evt.limitMs) {
-          effects = failRun(next, { at, code: 'stalled', eventId: 'stalled:' + (next.run.startedAt || 0) });
+          const startedAt = next.run.startedAt;
+          effects = failRun(next, { at, code: 'stalled', eventId: 'stalled:' + (startedAt || 0) });
+          next.lastRunStartedAt = typeof startedAt === 'number' ? startedAt : null;
         }
         break;
       }
       case 'expire-run': {
         const limit = typeof evt.limitMs === 'number' ? evt.limitMs : 0;
         if (next.run && (at - (next.run.startedAt || 0)) > limit) {
+          next.lastRunStartedAt = typeof next.run.startedAt === 'number' ? next.run.startedAt : null;
           next.run = null;
           next.undetermined = null;
           next.armed = false;
@@ -362,7 +375,11 @@
     },
     remember(seen, key, now, ttlMs) {
       if (!key) return false;
-      if (seen[key]) return false;
+      if (Object.prototype.hasOwnProperty.call(seen, key)) {
+        seen[key] = now;
+        if (ttlMs) dedupe.prune(seen, now, ttlMs);
+        return false;
+      }
       seen[key] = now;
       if (ttlMs) dedupe.prune(seen, now, ttlMs);
       return true;
