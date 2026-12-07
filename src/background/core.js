@@ -97,9 +97,15 @@
       lastPopupError = err && err.message ? String(err.message) : 'unknown';
     }
 
+    function isShareUrl(url) {
+      if (typeof url !== 'string' || url.indexOf(museOrigin) !== 0) return false;
+      return /^\/s(?:\/|$|\?|#)/.test(url.slice(museOrigin.length));
+    }
+
     function isMuseUrl(url) {
       if (typeof url !== 'string') return false;
-      return url === museOrigin || url.indexOf(museOrigin + '/') === 0;
+      if (url !== museOrigin && url.indexOf(museOrigin + '/') !== 0) return false;
+      return !isShareUrl(url);
     }
 
     async function tabsQuery(query) {
@@ -109,6 +115,11 @@
       } catch (err) {
         return [];
       }
+    }
+
+    async function museTabs() {
+      const tabs = await tabsQuery({ url: urlPattern });
+      return tabs.filter((tab) => isMuseUrl(tab.url));
     }
 
     async function tabGet(tabId) {
@@ -330,7 +341,7 @@
 
     async function applyAutoDiscardable(knownTabs) {
       if (!chromeApi.tabs || typeof chromeApi.tabs.update !== 'function') return;
-      const tabs = Array.isArray(knownTabs) ? knownTabs : await tabsQuery({ url: urlPattern });
+      const tabs = Array.isArray(knownTabs) ? knownTabs : await museTabs();
       const enabled = !!(memory.settings.global.autoApprove && memory.settings.global.autoApprove.enabled);
       if (enabled) {
         for (const tab of tabs) {
@@ -479,7 +490,7 @@
     }
 
     async function probeAutoApprove() {
-      const tabs = (await tabsQuery({ url: urlPattern }))
+      const tabs = (await museTabs())
         .filter((tab) => isMuseUrl(tab.url))
         .sort((a, b) => Number(b.active) - Number(a.active));
       if (tabs.length === 0) return { ok: false, code: 'no_muse_tab' };
@@ -1009,6 +1020,8 @@
 
     async function handleSnapshot(tabId, snap) {
       if (!snap || snap.type !== MSG.DOM_SNAPSHOT) return;
+      const tab = await tabGet(tabId);
+      if (!tab || !isMuseUrl(tab.url)) return;
       memory.tabSnapshots[tabId] = snap;
       memory.tabSnapshotAt[tabId] = now();
       memory.tabFailures[tabId] = 0;
@@ -1665,7 +1678,7 @@
     }
 
     async function chooseLeaderTab(respondedIds) {
-      const tabs = await tabsQuery({ url: urlPattern });
+      const tabs = await museTabs();
       if (tabs.length === 0) return null;
       const usable = respondedIds
         ? tabs.filter((tab) => respondedIds[tab.id])
@@ -1683,13 +1696,16 @@
 
     async function scan(trigger) {
       await init();
-      const tabs = await tabsQuery({ url: urlPattern });
+      const tabs = await museTabs();
       const liveIds = {};
       const respondedIds = {};
       for (const tab of tabs) liveIds[tab.id] = true;
 
       for (const tabId of Object.keys(memory.healthByTab)) {
         if (!liveIds[tabId]) delete memory.healthByTab[tabId];
+      }
+      for (const tabId of Object.keys(memory.rpcState)) {
+        if (!liveIds[tabId]) delete memory.rpcState[tabId];
       }
       for (const tabId of Object.keys(memory.tabSnapshots)) {
         if (!liveIds[tabId]) {
@@ -1784,7 +1800,7 @@
         if (!entry.conversationId || entry.conversationId.indexOf('tab:') === 0) continue;
         states[entry.conversationId] = entry.state;
       }
-      const tabs = await tabsQuery({ url: urlPattern });
+      const tabs = await museTabs();
       const statesJSON = JSON.stringify(states);
       if (statesJSON !== memory.lastSidebarStatesJSON) {
         memory.lastSidebarStatesJSON = statesJSON;
@@ -1927,7 +1943,7 @@
       let target = null;
       if (typeof tabId === 'number' && tabId > 0) target = await tabGet(tabId);
       if (!target) {
-        const tabs = await tabsQuery({ url: urlPattern });
+        const tabs = await museTabs();
         if (tabs.length > 0) {
           tabs.sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0));
           target = tabs[0];
@@ -2021,7 +2037,7 @@
 
     async function getPopupState() {
       await init();
-      const tabs = await tabsQuery({ url: urlPattern });
+      const tabs = await museTabs();
       const sessions = Object.keys(memory.journal.sessions)
         .filter((conversationId) => conversationId !== APPROVAL_PSEUDO && conversationId !== TASK_PSEUDO)
         .map((conversationId) => {
@@ -2101,7 +2117,7 @@
       const targetKind = kind || KIND.REPLY;
       const typeCfg = Muse.settings.typeSettings(memory.settings, targetKind);
       const muted = Muse.settings.isMuted(memory.settings, now());
-      const tabs = await tabsQuery({ url: urlPattern });
+      const tabs = await museTabs();
       const tabId = tabs.length > 0 ? tabs[0].id : 0;
       const result = await emitNotification({
         kind: targetKind,
@@ -2128,7 +2144,7 @@
 
     async function probePhase0() {
       await init();
-      const tabs = await tabsQuery({ url: urlPattern });
+      const tabs = await museTabs();
       if (tabs.length === 0) return { ok: false, error: 'no-muse-tab' };
       const tab = tabs.find((item) => item.active) || tabs[0];
       const report = {

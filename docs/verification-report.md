@@ -7,8 +7,8 @@
 
 ```
 $ npm test
-# tests 206
-# pass 206
+# tests 208
+# pass 208
 # fail 0
 ```
 
@@ -32,7 +32,7 @@ $ npm test
 
 ```
 $ npm run test:coverage
-# all files | 92.17 | 76.90 | 89.04 |
+# all files | 92.25 | 77.00 | 89.04 |
 ```
 
 （行 / 分岐 / 関数）。MAIN world 関数は「関数本体だけを隔離した文脈」でも評価しており、
@@ -132,6 +132,7 @@ document を `test/fixtures/muse-page.html` に差し替えて主要経路を実
   音・バルーンを出さない。失敗・対象外は通常通知。DOM フォールバックは対象外。
 - **テスト**: 163 → **206**（+43）。ページ決定の全分岐、targetKey と sendRequest、readback、認可期限、
   SW の再読込・クールダウン・直列化・最大件数・無効時非実行、設定 v3、manifest 権限。
+  `/s/` 共有ページは content script・監視・probe の対象外。
 - **実機確認**（§11）は未実施。`docs/manual-tests.md` の I-1〜I-6 を「未確認」として記録。
 - **U-A の決定**: U-A1 は現行案（allow_always）／U-A2 は 2 値維持。U-A3 は推奨 A
   （バッジ紫＋件数 0 時の `A`＋ツールチップ＋popup バナー）。U-A4 は推奨 2（§11 と現行版

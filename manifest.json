@@ -23,6 +23,10 @@
       "matches": [
         "https://muse.ai/*"
       ],
+      "exclude_matches": [
+        "https://muse.ai/s",
+        "https://muse.ai/s/*"
+      ],
       "js": [
         "src/shared/namespace.js",
         "src/shared/constants.js",

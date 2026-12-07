@@ -21,7 +21,7 @@ Muse Notify is an unofficial companion for muse.ai. It watches the muse.ai tab y
 - **Settings** — per-kind sound, volume, foreground sound/balloon, visual notifications, minimum generation time, priority, global or timed mute, custom sounds, and test fire.
 - **Diagnostics** — detection health, playback attempts, reasons a notification was suppressed, undetermined sessions, and a masked diagnostics copy. No telemetry.
 
-Privacy: no data collection and no network requests. Conversation content never leaves the page. The extension never changes permissions and never reloads your tabs. Automatic approval is off by default and only submits server-offered decisions while enabled. It runs only on `https://muse.ai/*`.
+Privacy: no data collection and no network requests. Conversation content never leaves the page. The extension never changes permissions and never reloads your tabs. Automatic approval is off by default and only submits server-offered decisions while enabled. It runs only on `https://muse.ai/*` chat pages; `/s/` share pages are excluded.
 
 The extension UI follows the browser language (Japanese or English).
 

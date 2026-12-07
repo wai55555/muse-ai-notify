@@ -37,6 +37,7 @@ test('the content script runs only on muse.ai at document_idle (REQ-1.1)', () =>
   assert.equal(manifest.content_scripts.length, 1);
   const entry = manifest.content_scripts[0];
   assert.deepEqual(entry.matches, ['https://muse.ai/*']);
+  assert.deepEqual(entry.exclude_matches, ['https://muse.ai/s', 'https://muse.ai/s/*']);
   assert.equal(entry.run_at, 'document_idle');
   assert.equal(entry.all_frames, undefined);
   const selectorIndex = entry.js.indexOf('src/shared/selectors.js');

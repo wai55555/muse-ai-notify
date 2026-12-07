@@ -74,7 +74,7 @@ anchors are absent, and an orphaned content script is reinjected without reloadi
 | `alarms` | periodic rescan (about 30 s) |
 | `notifications` | desktop notifications |
 | `offscreen` | play notification sounds |
-| `https://muse.ai/*` | the only host the extension runs on |
+| `https://muse.ai/*` | the only host the extension runs on; `/s/` share pages are excluded |
 
 No `tabs`, `unlimitedStorage`, `debugger`, `cookies`, or remote code.
 
@@ -96,7 +96,7 @@ only (`chrome.storage` and IndexedDB). See [PRIVACY.md](PRIVACY.md).
 ## Testing
 
 ```bash
-npm test                # 206 tests, Node's built-in runner, no dependencies
+npm test                # 208 tests, Node's built-in runner, no dependencies
 npm run test:coverage   # V8 coverage
 node tools/make_fixture_html.js   # regenerate the Chrome smoke fixture
 ```
@@ -122,7 +122,7 @@ src/content/content.js        observation, wake relay, sidebar/visual painting
 src/background/               service worker, state machine driving, notifications, audio
 src/offscreen/                sound-only offscreen document
 src/popup/                    popup UI
-test/                         fake Chrome / fake DOM harness and 206 tests
+test/                         fake Chrome / fake DOM harness and 208 tests
 tools/                        icon generator and fixture generator
 docs/                         design records, probes, manual tests, Web Store notes
 doc/                          the v1 specification (Japanese)
@@ -156,7 +156,7 @@ muse.ai の使い勝手を上げる**非公式**の Chrome 拡張（Manifest V3�
 
 読み取り専用の方針（承認の決定・権限変更・会話本文の外部送信を行わない）、
 タブをリロードしない方針、権限は `storage` / `scripting` / `alarms` / `notifications` /
-`offscreen` と `https://muse.ai/*` のみです。詳細は
+`offscreen` と `https://muse.ai/*`（共有ページ `/s/` を除く）のみです。詳細は
 [docs/requirements-traceability.md](docs/requirements-traceability.md) と仕様書
 [doc/muse-ai-notify-v1-spec.md](doc/muse-ai-notify-v1-spec.md) を参照してください。
 

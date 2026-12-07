@@ -35,7 +35,7 @@
 
 | REQ | 実装 | 検証 | 状態 |
 |---|---|---|---|
-| 1.1 | content は `matches: https://muse.ai/*` のみ。`chrome.runtime.id` が無ければ起動しない | `manifest.test.js`, `content.test.js` | 実装済 |
+| 1.1 | content は `matches: https://muse.ai/*`、`exclude_matches: /s` と `/s/*`。`chrome.runtime.id` が無ければ起動しない | `manifest.test.js`, `content.test.js`, `core.test.js` | 実装済 |
 | 1.2 | `content.setupObservers` はメッセージログ・composer・行コンテナ・head だけを observe | `content.test.js`（観測スコープ）, コードレビュー | 実装済 |
 | 1.3 | 3 段駆動: push wake（100ms デバウンス）/ content ポーリング（仮 3 秒・活動時のみ）/ alarms（仮 30 秒） | `content.test.js`, `core.test.js`（1 スキャン 1 RPC） | 仮値（P-13） |
 | 1.4 | `manifest.permissions` を固定しテストで完全一致を担保 | `manifest.test.js` | 実装済 |
@@ -196,7 +196,7 @@
 
 | REQ | 実装 | 検証 | 状態 |
 |---|---|---|---|
-| 10.1 | fake-chrome／fake-dom（`test/harness.js`）。状態機械・dedupe・集約・前面判定を対象 | `test/*.test.js`（206 テスト）, `npm run test:coverage` | 実装済 |
+| 10.1 | fake-chrome／fake-dom（`test/harness.js`）。状態機械・dedupe・集約・前面判定を対象 | `test/*.test.js`（208 テスト）, `npm run test:coverage` | 実装済 |
 | 10.2 | manifest 権限の完全一致 | `manifest.test.js` | 実装済 |
 | 10.3 | DOM フィクスチャでセレクタを検証（ロジックと分離） | `test/fixtures/muse-dom.js`, `dom-utils.test.js` | 実装済 |
 | 10.4 | MAIN world 関数の自己完結（クロージャ・import・require なし）を静的＋隔離実行で検証 | `main-world.test.js` | 実装済 |

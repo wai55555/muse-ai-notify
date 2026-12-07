@@ -1511,3 +1511,30 @@ test('auto-approve stops at its run deadline and defers the rest', async () => {
     ['a', 'b']
   );
 });
+
+test('share pages are excluded from tab monitoring and probing', async () => {
+  const ctx = setup({
+    tabs: [
+      { id: 1, url: 'https://muse.ai/s', active: false, windowId: 1 },
+      { id: 2, url: 'https://muse.ai/s/shared-video/abc', active: false, windowId: 1 },
+      { id: 3, url: 'https://muse.ai/c/' + CONV, active: true, windowId: 1 }
+    ],
+    local: { settings: autoSettings(false) }
+  });
+  ctx.tabSnapshots[3] = snapshot({});
+  const state = await ctx.core.getPopupState();
+  assert.deepEqual(state.tabs.map((tab) => tab.tabId), [3]);
+  assert.equal(state.healthSummary.some((entry) => entry.tabId === 1 || entry.tabId === 2), false);
+
+  ctx.core.memory.healthByTab[1] = { code: 'selector-missing', since: 1 };
+  ctx.core.memory.rpcState[1] = { ok: false, route: 'dom', code: 'anchor-count' };
+  await ctx.scan('test');
+  assert.equal(ctx.core.memory.healthByTab[1], undefined);
+  assert.equal(ctx.core.memory.rpcState[1], undefined);
+
+  const onlyShare = setup({
+    tabs: [{ id: 5, url: 'https://muse.ai/s/shared-video/abc', active: true, windowId: 1 }],
+    local: { settings: autoSettings(false) }
+  });
+  assert.deepEqual(plain(await onlyShare.core.probeAutoApprove()), { ok: false, code: 'no_muse_tab' });
+});
