@@ -375,3 +375,36 @@ test('does not start on share pages', () => {
     assert.equal(ctx.runtime.runtime.pollTimer, null, pathname);
   }
 });
+
+test('keeps runStartedAt across a brief stop-button gap', () => {
+  const doc = buildMuseDom({ stopButtons: ['active'], messages: [{ id: 'm0', role: 'user', text: 'hi' }] });
+  const ctx = loadContent(doc);
+  const first = ctx.runtime.snapshot();
+  const startedAt = first.runStartedAt;
+  assert.equal(typeof startedAt, 'number');
+
+  const composer = doc.querySelector('[data-hatch-composer-root]');
+  const stop = doc.querySelector('[data-testid="hatch-composer-stop-button"]');
+  stop.parentElement.removeChild(stop);
+  ctx.clock.value += 500;
+  const absent = ctx.runtime.snapshot();
+  assert.equal(absent.stopActive, 0);
+
+  composer.appendChild(h('button', { 'data-testid': 'hatch-composer-stop-button' }));
+  ctx.clock.value += 500;
+  const returned = ctx.runtime.snapshot();
+  assert.equal(returned.stopActive, 1);
+  assert.equal(returned.runStartedAt, startedAt);
+
+  const stopAgain = doc.querySelector('[data-testid="hatch-composer-stop-button"]');
+  stopAgain.parentElement.removeChild(stopAgain);
+  ctx.clock.value += 2500;
+  assert.equal(ctx.runtime.snapshot().stopActive, 0);
+  ctx.clock.value += 2500;
+  assert.equal(ctx.runtime.snapshot().stopActive, 0);
+  composer.appendChild(h('button', { 'data-testid': 'hatch-composer-stop-button' }));
+  ctx.clock.value += 1;
+  const restarted = ctx.runtime.snapshot();
+  assert.equal(restarted.stopActive, 1);
+  assert.notEqual(restarted.runStartedAt, startedAt, 'a gap beyond the grace period starts a new run');
+});

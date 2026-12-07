@@ -27,6 +27,7 @@
       lastTextHash: null,
       lastTextChangeAt: 0,
       stopSeen: false,
+      stopAbsentAt: null,
       runStartedAt: null,
       runBaseline: null,       // {messageIds, mediaSigs, anchorId, anchorHash, anchorIndex}
       mediaFirstReadyAt: null,
@@ -241,23 +242,40 @@
       const visibility = visibilityState();
       const deadShell = dom.isDeadShell(doc, sel, cfg);
 
-      if (stopActive > 0 && !runtime.stopSeen) {
-        runtime.stopSeen = true;
-        runtime.runStartedAt = at;
-        runtime.runBaseline = {
-          messageIds: messages.messageIds.slice(),
-          mediaSigs: collectAllMediaSigs(),
-          anchorId: null,
-          anchorHash: null,
-          anchorIndex: dom.lastUserIndex(messages.items)
-        };
-        const anchor = dom.anchoredMedia(messages.items, sel);
-        if (anchor.anchored) {
-          runtime.runBaseline.anchorId = anchor.anchorId || null;
-          runtime.runBaseline.anchorHash = anchor.anchorTextHash || null;
+      const stopGraceMs = typeof cfg.reply.stopAbsentGraceMs === 'number'
+        ? cfg.reply.stopAbsentGraceMs : 2000;
+      if (stopActive > 0) {
+        if (runtime.stopSeen && runtime.stopAbsentAt !== null
+          && at - runtime.stopAbsentAt >= stopGraceMs) {
+          runtime.stopSeen = false;
+          runtime.runStartedAt = null;
         }
-      } else if (stopActive === 0 && runtime.stopSeen) {
-        runtime.stopSeen = false;
+        if (!runtime.stopSeen) {
+          runtime.stopSeen = true;
+          runtime.stopAbsentAt = null;
+          runtime.runStartedAt = at;
+          runtime.runBaseline = {
+            messageIds: messages.messageIds.slice(),
+            mediaSigs: collectAllMediaSigs(),
+            anchorId: null,
+            anchorHash: null,
+            anchorIndex: dom.lastUserIndex(messages.items)
+          };
+          const anchor = dom.anchoredMedia(messages.items, sel);
+          if (anchor.anchored) {
+            runtime.runBaseline.anchorId = anchor.anchorId || null;
+            runtime.runBaseline.anchorHash = anchor.anchorTextHash || null;
+          }
+        } else {
+          runtime.stopAbsentAt = null;
+        }
+      } else if (runtime.stopSeen) {
+        if (runtime.stopAbsentAt === null) runtime.stopAbsentAt = at;
+        if (at - runtime.stopAbsentAt >= stopGraceMs) {
+          runtime.stopSeen = false;
+          runtime.stopAbsentAt = null;
+          runtime.runStartedAt = null;
+        }
       }
       if (runtime.runBaseline && runtime.runBaseline.anchorIndex === undefined) {
         runtime.runBaseline.anchorIndex = dom.lastUserIndex(messages.items);
