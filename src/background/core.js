@@ -46,6 +46,7 @@
       reinjectAt: {},
       reinjectError: null,
       notificationErrors: [],
+      snapshotErrors: [],
       tabVisual: {},
       rpcTaskRunningSince: {},
       undiscardableTabs: {},
@@ -1022,6 +1023,15 @@
       return entry ? entry.code : HEALTH_CODE.OK;
     }
 
+    function recordSnapshotError(tabId, err) {
+      memory.snapshotErrors.unshift({
+        at: now(),
+        tabId,
+        length: err && err.message ? String(err.message).length : 0
+      });
+      if (memory.snapshotErrors.length > 10) memory.snapshotErrors.length = 10;
+    }
+
     async function handleSnapshot(tabId, snap) {
       if (!snap || snap.type !== MSG.DOM_SNAPSHOT) return;
       const tab = await tabGet(tabId);
@@ -1784,6 +1794,7 @@
           await handleSnapshot(entry.tabId, entry.snapshot);
         } catch (err) {
           // Keep a broken tab from stopping the rest of the scan.
+          recordSnapshotError(entry.tabId, err);
         }
       }
 
@@ -2025,6 +2036,7 @@
         playback: memory.playbackLog,
         suppressed: memory.suppressLog,
         notificationErrors: memory.notificationErrors.slice(0, 5),
+        snapshotErrors: memory.snapshotErrors.slice(0, 10),
         reinject: {
           at: Object.keys(memory.reinjectAt).map((tabId) => ({ tabId: Number(tabId), at: memory.reinjectAt[tabId] })),
           lastErrorLength: memory.reinjectError
@@ -2251,7 +2263,11 @@
           scheduleRefresh();
           return { ok: true };
         case MSG.DOM_SNAPSHOT:
-          await handleSnapshot(tabId, message);
+          try {
+            await handleSnapshot(tabId, message);
+          } catch (err) {
+            recordSnapshotError(tabId, err);
+          }
           return { ok: true };
         case MSG.PUSH_WAKE:
           await rpcTick(tabId, 'push');

@@ -75,7 +75,8 @@
       return { started: false, effects: [] };
     }
     const inheritedStartedAt = typeof session.lastRunStartedAt === 'number'
-      ? session.lastRunStartedAt : null;
+      && session.lastRunStartedAt === at ? session.lastRunStartedAt : null;
+    session.lastRunStartedAt = null;
     session.run = {
       startedAt: inheritedStartedAt === null ? at : inheritedStartedAt,
       kinds: [kind],
@@ -374,7 +375,11 @@
     },
     remember(seen, key, now, ttlMs) {
       if (!key) return false;
-      if (seen[key]) return false;
+      if (Object.prototype.hasOwnProperty.call(seen, key)) {
+        seen[key] = now;
+        if (ttlMs) dedupe.prune(seen, now, ttlMs);
+        return false;
+      }
       seen[key] = now;
       if (ttlMs) dedupe.prune(seen, now, ttlMs);
       return true;
