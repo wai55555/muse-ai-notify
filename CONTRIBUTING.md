@@ -45,7 +45,8 @@ All tests must pass. Do not add npm dependencies without a strong reason; the te
 
 ## Invariants (do not break)
 
-- Read-only RPC only. Never call approval decisions, `allow_always`, or permission changes.
+- Read-only RPC by default. The only write is the opt-in `egress.approval.decide` path
+  (automatic approval); never call permission changes, never deny, and never invent a scope.
 - No credentials; no reimplementation of muse.ai's encrypted WebSocket protocol.
 - Conversation content must not leave the page. Only allow-listed fields may cross contexts.
 - Never reload monitored tabs automatically and never front-load them except on notification click.

@@ -13,6 +13,7 @@
       <span id="version" class="muted"></span>
     </div>
     <p id="status-line" class="status-line">Loading…</p>
+    <p id="auto-approve-banner" class="auto-banner hidden"></p>
     <div class="mute-row">
       <label class="inline">
         <input type="checkbox" id="enabled-all">
@@ -40,6 +41,43 @@
       <button id="onboarding-not-heard" type="button" class="ghost" data-i18n="ui.onboardingNotHeard">I did not hear it</button>
     </div>
     <p id="onboarding-note" class="muted small"></p>
+  </section>
+
+  <!-- Auto-approve confirmation layout adapted from Tompes/muse-auto-approve
+       (MIT, Copyright (c) 2026 Tompes, commit 3b43ba8). See THIRD_PARTY_NOTICES.md. -->
+  <section class="card" id="auto-approve">
+    <h2 data-i18n="ui.autoApprove.title">Automatic approval</h2>
+    <div class="field">
+      <label data-i18n="ui.autoApprove.enable">Enable automatic approval</label>
+      <input type="checkbox" id="auto-approve-enabled">
+    </div>
+    <div class="field">
+      <label data-i18n="ui.autoApprove.scope">Scope</label>
+      <select id="auto-approve-scope">
+        <option value="network" data-i18n="ui.autoApprove.scopeNetwork">Network only</option>
+        <option value="all" data-i18n="ui.autoApprove.scopeAll">All except payments</option>
+      </select>
+    </div>
+    <p id="auto-approve-warning" class="note hidden" data-i18n="ui.autoApprove.scopeAllWarning">Checkout and payment approvals are always excluded.</p>
+    <div class="field">
+      <span class="muted" data-i18n="ui.autoApprove.lastResult">Last result</span>
+      <span id="auto-approve-last"></span>
+    </div>
+    <div class="field">
+      <span class="muted" data-i18n="ui.autoApprove.total">Approved automatically (total)</span>
+      <span id="auto-approve-total">0</span>
+    </div>
+    <div class="onboarding-controls">
+      <button id="auto-approve-probe" type="button" data-i18n="ui.autoApprove.probe">Check connection</button>
+    </div>
+    <p id="auto-approve-probe-result" class="muted small"></p>
+    <div id="auto-approve-confirm" class="confirm hidden">
+      <p id="auto-approve-risk" class="small"></p>
+      <div class="onboarding-controls">
+        <button id="auto-approve-accept" type="button" class="primary" data-i18n="ui.autoApprove.accept">Agree and enable</button>
+        <button id="auto-approve-cancel" type="button" class="ghost" data-i18n="ui.autoApprove.cancel">Cancel</button>
+      </div>
+    </div>
   </section>
 
   <nav class="tabs" id="type-tabs" role="tablist"></nav>

@@ -365,3 +365,13 @@ test('counts message roles and ids for diagnostics (P-9)', () => {
   assert.equal(snap.messageStats.assistant, 1);
   assert.equal(snap.messageStats.withId, 2);
 });
+
+test('does not start on share pages', () => {
+  for (const pathname of ['/s', '/s/shared-video/abc']) {
+    const doc = buildMuseDom({ pathname });
+    const ctx = loadContent(doc);
+    ctx.runtime.start();
+    assert.equal(ctx.chromeMessages.length, 0, pathname);
+    assert.equal(ctx.runtime.runtime.pollTimer, null, pathname);
+  }
+});

@@ -705,7 +705,12 @@
       return false;
     }
 
+    function isSharePath(pathname) {
+      return /^\/s(?:\/|$)/.test(typeof pathname === 'string' ? pathname : '');
+    }
+
     function start() {
+      if (isSharePath(doc.location && doc.location.pathname)) return;
       runtime.conversationId = currentConversationId();
       runtime.lastTextChangeAt = now();
       bindWindowListeners();

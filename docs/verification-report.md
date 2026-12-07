@@ -7,8 +7,8 @@
 
 ```
 $ npm test
-# tests 163
-# pass 163
+# tests 208
+# pass 208
 # fail 0
 ```
 
@@ -32,7 +32,7 @@ $ npm test
 
 ```
 $ npm run test:coverage
-# all files | 91.89 | 75.64 | 87.94 |
+# all files | 92.25 | 77.00 | 89.04 |
 ```
 
 （行 / 分岐 / 関数）。MAIN world 関数は「関数本体だけを隔離した文脈」でも評価しており、
@@ -115,6 +115,28 @@ document を `test/fixtures/muse-page.html` に差し替えて主要経路を実
   **詳細説明**は manifest ではなくダッシュボードの言語別設定（`store/listing-*.md` を貼付）。
 - `chrome --pack-extension` で `_locales` を含む CRX 生成に成功（80.0 KiB）。
 - テスト +1（placeholders の解決・長さ上限・日英文言）。
+
+## 4.4 1.1.0 の追加（任意の自動承認）
+
+- **既定 OFF**。設定スキーマ v3 の `global.autoApprove`（`enabled` / `scope`）。有効化は
+  popup の明示操作とリスク確認を経た場合だけ。
+- **ページ側**: `decide-approval` を追加。対象の承認だけを、サーバ提示の decision と
+  許可リスト内の `allow_always` scope で決定。決済系 3 種は常に対象外（D-1）。
+  targetKey と sendRequest の送信直前再確認、認可 5 秒、`status === 'approved'` の明示確認
+  （消滅だけでは成功にしない）、全 RPC への `expectedTargetKey`。
+- **SW 側**: 承認一覧→eligible のみ最大 20 件→1 件ごとの設定再読込→decide。
+  60 秒クールダウン（タイムアウトは次回一覧で確認）、ラン直列化＋追随 1 回、
+  1 ラン 60 秒上限と繰り越し、probe、`autoDiscardable:false` の有効時のみ適用（D-5）、
+  discarded タブのスキップ（D-2）。
+- **通知**: 自動承認成功は silent に状態機械へ追加→`approval-removed` として解決し、
+  音・バルーンを出さない。失敗・対象外は通常通知。DOM フォールバックは対象外。
+- **テスト**: 163 → **206**（+43）。ページ決定の全分岐、targetKey と sendRequest、readback、認可期限、
+  SW の再読込・クールダウン・直列化・最大件数・無効時非実行、設定 v3、manifest 権限。
+  `/s/` 共有ページは content script・監視・probe の対象外。
+- **実機確認**（§11）は未実施。`docs/manual-tests.md` の I-1〜I-6 を「未確認」として記録。
+- **U-A の決定**: U-A1 は現行案（allow_always）／U-A2 は 2 値維持。U-A3 は推奨 A
+  （バッジ紫＋件数 0 時の `A`＋ツールチップ＋popup バナー）。U-A4 は推奨 2（§11 と現行版
+  審査後に Unlisted→Public、v1.1.0 は未提出）。U-A5 は推奨 1（成功時は通知なし）。
 
 ## 5. 残る外部作業（実装では代替できないもの）
 

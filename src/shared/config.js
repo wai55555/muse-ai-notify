@@ -91,7 +91,9 @@
       includeWaiting: false,
       muteMarker: false,
       errorColor: '#dc2626',
-      countColor: '#2563eb'
+      countColor: '#2563eb',
+      autoApproveColor: '#7c3aed',
+      autoApproveMarker: 'A'
     },
 
     health: {
@@ -125,6 +127,14 @@
       suppressLogLimit: 20,
       stringMaskThreshold: 20,
       maxDomTextChars: 0
+    },
+
+    autoApprove: {
+      retryMs: 60000,
+      runDeadlineMs: 60000,
+      maxPerRun: 20,
+      authorizationMs: 5000,
+      defaultScope: 'network'
     },
 
     thresholds: {

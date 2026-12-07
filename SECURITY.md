@@ -15,16 +15,27 @@ steps. Do not include conversation content or account credentials.
 
 ## Design boundaries
 
-The extension is intentionally read-only with respect to muse.ai:
+The extension observes muse.ai read-only by default. Automatic approval is the single
+write-capable feature, and it is bounded as follows:
 
-- It calls only read-only page RPCs (pending approvals and task status). It never decides
-  approvals, grants `allow_always`, or changes permission policies.
+- **Off by default.** Installation and updates never enable it. Every enable requires an
+  explicit risk confirmation in the popup; only the popup writes the setting.
+- **One write RPC.** It calls `egress.approval.decide` (plus a confirmation read-back) and only
+  while the user enabled automatic approval. It never denies, never invents or widens a scope,
+  never changes `egress.permissions*`, and never synthesizes DOM clicks or React handlers.
+- **Scope.** Network-only or all non-payment types. Checkout/payment types
+  (`browser_checkout`, `stripe_link_checkout`, `shopify_checkout`) are always excluded.
+- **Decision source.** It may select a server-offered `allow_always` only when the server
+  offers it with one of the allowed scopes; otherwise `allow_once`.
+- **Confirmation.** A decision counts as approved only when the page reports `status:
+  'approved'` for the same id; a vanished request is not success.
 - It does not store account credentials and does not reimplement muse.ai's encrypted
   WebSocket protocol.
 - Conversation content never leaves the page. Only allow-listed values (ids, types,
-  statuses, counts, hashes) cross into the service worker, notifications, or diagnostics.
-- It never reloads monitored tabs and never front-loads a tab except when the user clicks a
-  notification.
+  statuses, decisions, counts, hashes) cross into the service worker, notifications, or
+  diagnostics.
+- It never reloads monitored tabs, never front-loads a tab except when the user clicks a
+  notification, and never reloads discarded tabs for automatic approval.
 - It does not modify page APIs, synthesize clicks, or depend on class-name selectors.
 
 These boundaries are enforced by automated tests (`test/manifest.test.js`) in addition to

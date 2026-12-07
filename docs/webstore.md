@@ -1,6 +1,6 @@
 # Chrome Web Store 公開に向けた検討
 
-対象: `Muse Notify`（v1.0.2、Manifest V3、非公式拡張）
+対象: `Muse Notify`（v1.1.0、Manifest V3、非公式拡張）
 最終更新: 2026-11-28
 
 ## 結論（要約）
@@ -32,6 +32,7 @@
 - [x] `description` を英語 132 文字以内の短文に（実施済み。§4）。
 - [ ] README / PRIVACY / SECURITY のディスクレーマーを維持。
 - [x] `docs/images/popup.png` と `store/` の画像を最新の UI で再生成（実施済み）。
+- [ ] 自動承認（v1.1）の実機確認 §11 を実施し、`docs/manual-tests.md` に記録。
 - [ ] Phase 0 プローブを実機で実行し、`provider` / `collectMessages` / `stop` /
       `approval` の実測を `docs/phase0-probes.md` に記録（審査時の動作説明に使う）。
 - [x] ストア用のサポート URL（GitHub Issues）とプライバシーポリシー URL
@@ -44,7 +45,7 @@
 - [ ] 公開範囲は最初 **Unlisted（限定公開）** で審査を通し、動作確認後に Public へ。
 - [ ] スクリーンショット 3〜5 枚（1280×800）: 設定、承認タブ、診断、サイドバー状態。
 - [ ] 小型プロモ画像 440×280、マーキー 1400×560（任意）。
-- [ ] リリースノート（ストアの「新機能」欄）に v1.0.2 の概要を英語で記載
+- [ ] リリースノート（ストアの「新機能」欄）に v1.1.0 の概要を英語で記載
       （GitHub Release は作らない方針だが、ストア欄は別）。
 
 ## 2. 名称・商標の整理
@@ -59,9 +60,10 @@
 ## 3. 単一目的（Single purpose）の説明文
 
 > Muse Notify adds completion notifications and a sidebar status view to muse.ai. It observes
-> the page the user already has open (read-only), and it reports reply completion, approval
-> requests, and background-task completion through local sound, desktop notifications, a
-> toolbar badge, and a sidebar marker.
+> the page the user already has open and reports reply completion, approval requests, and
+> background-task completion through local sound, desktop notifications, a toolbar badge, and
+> a sidebar marker. An optional, off-by-default automatic-approval mode can submit eligible
+> approval decisions through the page's existing connection.
 
 ## 4. リスティング文案
 
@@ -89,8 +91,9 @@
 >   undetermined sessions, and a masked diagnostics copy. No telemetry.
 >
 > Privacy: no data collection and no network requests. Conversation content never leaves the
-> page. The extension never approves requests, never changes permissions, and never reloads
-> your tabs. It runs only on https://muse.ai/*.
+> page. Automatic approval is off by default; while enabled it submits only server-offered
+> decisions for eligible requests (payment/checkout excluded). It never changes permissions
+> and never reloads your tabs. It runs only on https://muse.ai/*.
 >
 > This extension is not affiliated with Meta or muse.ai.
 
@@ -121,7 +124,7 @@
 >
 > 本拡張は Meta および muse.ai とは無関係です。
 
-### 言語別のストア表示（v1.0.2）
+### 言語別のストア表示（v1.1.0）
 
 Chrome Web Store の **名前と短い説明** は manifest の `_locales` から、**詳細説明** は
 デベロッパーダッシュボードの言語別設定から表示されます。
@@ -130,7 +133,7 @@ Chrome Web Store の **名前と短い説明** は manifest の `_locales` か�
   `name` / `short_name` / `description` / `action.default_title` /
   `commands.toggle-mute.description` を `__MSG_*__` に変更済み（`default_locale: en`）。
 - これにより Chrome の UI 言語に応じて拡張名と短い説明が切り替わります。
-  **manifest の変更は新しいパッケージのアップロードが必要**です（v1.0.2）。
+  **manifest の変更は新しいパッケージのアップロードが必要**です（v1.1.0）。
 - ストアの **詳細説明を日本語でも出す** には、ダッシュボードで追加します:
   1. Developer Dashboard → 対象アイテム → **Store listing**
   2. 言語セレクタ / **Add language** で **Japanese** を追加
@@ -141,6 +144,9 @@ Chrome Web Store の **名前と短い説明** は manifest の `_locales` か�
   日本語の名前・短い説明・詳細説明が表示されることを確認します。ストアの **Languages**
   にも Japanese が追加されます（manifest の locales 由来）。
 - Chrome Web Store API ではストア掲載文の更新はできないため、この手順は手動です。
+- **v1.1.0 は未提出**（U-A4）。方針は推奨 2: §11 の実機確認と現行版の審査状況を確認後、
+  **Unlisted で提出 → 問題なければ Public**。説明文・プライバシー表記のドラフトは
+  `store/listing-*.md` に更新済みです。
 
 ### カテゴリ・言語
 
@@ -154,7 +160,7 @@ Chrome Web Store の **名前と短い説明** は manifest の `_locales` か�
 | Permission | Justification |
 | --- | --- |
 | `storage` | Persist the user's notification settings and a deduplication journal so the same event is not notified twice across restarts. |
-| `scripting` | Inject a self-contained function into the open muse.ai page to read pending approvals and task status through the page's existing provider (read-only). |
+| `scripting` | Inject a self-contained function into the open muse.ai page to read pending approvals and task status. The same function is the only write path, used only by opt-in automatic approval (`egress.approval.decide`). |
 | `alarms` | Run a periodic (~30 s) rescan so completions are not missed when background timers are throttled. |
 | `notifications` | Show local desktop notifications for completion, approval, and failure events. |
 | `offscreen` | Play notification sounds through a dedicated offscreen document (`AUDIO_PLAYBACK` only). |
@@ -225,5 +231,5 @@ Chrome Web Store の **名前と短い説明** は manifest の `_locales` か�
 ZIP 作成:
 
 ```bash
-npm run package   # → dist/muse-notify-1.0.2.zip（manifest.json + src/ + icons/ + _locales/）
+npm run package   # → dist/muse-notify-1.1.0.zip（manifest.json + src/ + icons/ + _locales/）
 ```

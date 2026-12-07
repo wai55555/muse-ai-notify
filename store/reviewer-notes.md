@@ -9,10 +9,11 @@ file). Both languages say the same thing.
 
 ### What the extension does
 
-Muse Notify (Unofficial) v1.0.2 adds completion notifications and a sidebar status view to
-muse.ai. It observes the muse.ai tab the user already has open, read-only, and reports reply
-completion, approval requests, and background-task completion through local sound, desktop
-notifications, a toolbar badge, and a sidebar marker.
+Muse Notify (Unofficial) v1.1.0 adds completion notifications and a sidebar status view to
+muse.ai. It observes the muse.ai tab the user already has open and reports reply completion,
+approval requests, and background-task completion through local sound, desktop notifications,
+a toolbar badge, and a sidebar marker. Automatic approval is off by default; when explicitly
+enabled it submits eligible approval decisions through the page's existing connection.
 
 The extension is **not affiliated with Meta or muse.ai**.
 
@@ -41,16 +42,23 @@ With a signed-in account:
 5. Diagnostics: open the popup → "Status and diagnostics" shows detection health, playback
    attempts, and suppression reasons. "Copy diagnostics" produces masked output;
    "Phase 0 probe" reports provider/approval/task keys with values masked.
+6. Automatic approval (v1.1, default OFF): open the popup, read the risk confirmation, and
+   enable it explicitly. Pick "network only" (or "all except payments"). Use "Check
+   connection" to see pending/eligible counts without submitting anything. When an eligible
+   approval appears it is approved through the page's existing connection and no approval
+   sound plays. Checkout/payment approvals are never auto-approved. Turning the switch off
+   during a run stops the remaining submissions.
 
-All of the above only reads the page. The extension never approves a request, never changes
-permissions, and never reloads a tab.
+By default the extension only reads the page. Automatic approval is opt-in; while enabled it
+submits only server-offered decisions for eligible requests. It never denies, never invents a
+scope, never changes permissions, and never reloads a tab.
 
 ### Permissions
 
 | Permission | Why it is needed |
 | --- | --- |
 | `storage` | Save user settings and a deduplication journal locally. |
-| `scripting` | Inject a self-contained read-only function into the open muse.ai page to read pending approvals and task status through the page's existing provider. |
+| `scripting` | Inject a self-contained function into the open muse.ai page to read pending approvals and task status; the only write is the opt-in `egress.approval.decide` path. |
 | `alarms` | Run a periodic (~30 s) rescan so completions are not missed while timers are throttled. |
 | `notifications` | Show local desktop notifications. |
 | `offscreen` | Play notification sounds in a dedicated offscreen document (`AUDIO_PLAYBACK` only). |
@@ -89,7 +97,7 @@ https://github.com/wai55555/muse-ai-notify/issues
 
 ### 拡張の目的
 
-Muse Notify (Unofficial) v1.0.2 は、muse.ai に完了通知とサイドバー状態表示を追加します。
+Muse Notify (Unofficial) v1.1.0 は、muse.ai に完了通知とサイドバー状態表示を追加します。
 ユーザーが既に開いている muse.ai のタブを**読み取り専用**で観測し、返信完了・承認リクエスト・
 背景作業の完了を、ローカルの音・デスクトップ通知・ツールバーバッジ・サイドバーのマーカーで
 知らせます。
@@ -117,8 +125,13 @@ popup は検出異常（`selector-missing`）を表示し、バッジが「!」�
 5. 自己診断: popup の「状態と自己診断」で health・再生試行・抑制理由を確認。
    「診断情報をコピー」はマスク済みの出力を返し、「Phase 0 プローブ」は Provider・承認・
    タスクのキーを値なしで表示します。
+6. 自動承認（v1.1・既定 OFF）: popup でリスク確認を読み、明示的に有効化します。
+   「ネットワークのみ」または「決済を除くすべて」を選び、「接続確認」で保留・対象件数を
+   確認できます（何も送信しません）。対象の承認が出るとページの既存接続で自動承認され、
+   承認音は鳴りません。決済系は常に対象外です。実行中に無効化すると残りの送信は止まります。
 
-上記はいずれもページを読むだけで、承認の決定・権限変更・タブのリロードは行いません。
+既定ではページを読むだけです。自動承認は任意で、有効時のみ対象の承認にサーバ提示の
+decision を送信します。拒否・scope の生成・権限変更・タブのリロードは行いません。
 
 ### 権限
 

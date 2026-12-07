@@ -5,7 +5,7 @@
   const Muse = globalScope.Muse;
   const { KIND, CONFIG_KINDS } = Muse.constants;
 
-  const SETTINGS_VERSION = 2;
+  const SETTINGS_VERSION = 3;
 
   function typeDefaults(kind) {
     const base = {
@@ -54,7 +54,8 @@
         onboarded: false,
         onboardedAt: null,
         mute: { all: false, until: null },
-        theme: 'auto'
+        theme: 'auto',
+        autoApprove: { enabled: false, scope: 'network' }
       },
       types
     };
@@ -146,6 +147,12 @@
       until: typeof mute.until === 'number' && Number.isFinite(mute.until) ? mute.until : null
     };
     merged.global.theme = asString(merged.global.theme, 'auto', ['auto', 'light', 'dark']);
+    // Auto-approve (v1.1): default OFF; only the popup writes `enabled`.
+    const auto = isPlainObject(merged.global.autoApprove) ? merged.global.autoApprove : {};
+    merged.global.autoApprove = {
+      enabled: asBool(auto.enabled, false),
+      scope: asString(auto.scope, 'network', ['network', 'all'])
+    };
 
     // types
     const rawTypes = Object.assign({}, legacy.types || {}, isPlainObject(source.types) ? source.types : {});
