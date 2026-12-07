@@ -6,7 +6,7 @@ Muse Notify (Unofficial)
 
 ## Short description (≤132 characters)
 
-Unofficial muse.ai helper: sound and desktop notifications for replies, approvals, and background tasks, plus sidebar status.
+Unofficial muse.ai helper: sound and desktop notifications, sidebar status, and opt-in automatic approval (default off).
 
 ## Detailed description
 
@@ -15,7 +15,7 @@ Muse Notify is an unofficial companion for muse.ai. It watches the muse.ai tab y
 - **Reply completion** — a sound and a desktop notification when a reply finishes. Short replies are included by default; the minimum generation time is configurable.
 - **Approval requests** — an immediate notification with the approval type. The notification is cleared when the request is resolved.
 - **Background tasks** — completion of background work, plus a separate failure channel (quota, refusal, delivery unconfirmed, type mismatch, system cancellation, stalled).
-- **Automatic approval (opt-in, default OFF)** — when explicitly enabled, approves eligible muse.ai approval requests (network only, or all non-payment types) through the page's existing connection. It never denies, never invents a scope, never clicks the DOM, and always excludes checkout/payment requests. Every enable requires a risk confirmation.
+- **Automatic approval (opt-in, default OFF)** — when explicitly enabled, approves eligible muse.ai approval requests (network only, or all non-payment types) through the page's existing connection. It never denies, never invents a scope, never clicks the DOM, and always excludes checkout/payment requests. Every enable requires a risk confirmation. A run is limited to 60 seconds; remaining approvals continue on the next scan. While it is on, the toolbar badge is purple and the popup shows an active-mode banner.
 - **Sidebar status** — running / waiting-for-approval / done-unread markers on side-chat rows, drawn with CSS pseudo-elements. The page text is never modified.
 - **Visual channels** — toolbar badge, tooltip, and a favicon dot on the tab that owns the event.
 - **Settings** — per-kind sound, volume, foreground sound/balloon, visual notifications, minimum generation time, priority, global or timed mute, custom sounds, and test fire.
@@ -26,6 +26,15 @@ Privacy: no data collection and no network requests. Conversation content never 
 The extension UI follows the browser language (Japanese or English).
 
 This extension is not affiliated with Meta or muse.ai.
+
+## What's new in 1.1.0
+
+- Optional automatic approval for eligible requests, with a risk confirmation and default OFF.
+- Scope choice: network only, or all non-payment types.
+- Purple toolbar badge, `A` marker, and popup banner while automatic approval is on.
+- A 60-second per-run limit; remaining approvals are deferred to the next scan.
+- Share pages under `/s/` are excluded from monitoring.
+- Stale running markers and duplicate stalled notifications are fixed.
 
 ## Category
 
