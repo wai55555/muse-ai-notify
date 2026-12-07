@@ -1517,20 +1517,26 @@ test('share pages are excluded from tab monitoring and probing', async () => {
     tabs: [
       { id: 1, url: 'https://muse.ai/s', active: false, windowId: 1 },
       { id: 2, url: 'https://muse.ai/s/shared-video/abc', active: false, windowId: 1 },
-      { id: 3, url: 'https://muse.ai/c/' + CONV, active: true, windowId: 1 }
+      { id: 3, url: 'https://muse.ai/s?x=1', active: false, windowId: 1 },
+      { id: 4, url: 'https://muse.ai/s#frag', active: false, windowId: 1 },
+      { id: 5, url: 'https://muse.ai/c/' + CONV, active: true, windowId: 1 }
     ],
     local: { settings: autoSettings(false) }
   });
-  ctx.tabSnapshots[3] = snapshot({});
+  ctx.tabSnapshots[5] = snapshot({});
   const state = await ctx.core.getPopupState();
-  assert.deepEqual(state.tabs.map((tab) => tab.tabId), [3]);
-  assert.equal(state.healthSummary.some((entry) => entry.tabId === 1 || entry.tabId === 2), false);
+  assert.deepEqual(state.tabs.map((tab) => tab.tabId), [5]);
+  assert.equal(state.healthSummary.some((entry) => [1, 2, 3, 4].includes(entry.tabId)), false);
 
-  ctx.core.memory.healthByTab[1] = { code: 'selector-missing', since: 1 };
-  ctx.core.memory.rpcState[1] = { ok: false, route: 'dom', code: 'anchor-count' };
+  for (const tabId of [1, 2, 3, 4]) {
+    ctx.core.memory.healthByTab[tabId] = { code: 'selector-missing', since: 1 };
+    ctx.core.memory.rpcState[tabId] = { ok: false, route: 'dom', code: 'anchor-count' };
+  }
   await ctx.scan('test');
-  assert.equal(ctx.core.memory.healthByTab[1], undefined);
-  assert.equal(ctx.core.memory.rpcState[1], undefined);
+  for (const tabId of [1, 2, 3, 4]) {
+    assert.equal(ctx.core.memory.healthByTab[tabId], undefined, `health remains for ${tabId}`);
+    assert.equal(ctx.core.memory.rpcState[tabId], undefined, `rpc state remains for ${tabId}`);
+  }
 
   const onlyShare = setup({
     tabs: [{ id: 5, url: 'https://muse.ai/s/shared-video/abc', active: true, windowId: 1 }],
