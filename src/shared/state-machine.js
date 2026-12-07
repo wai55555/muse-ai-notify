@@ -324,12 +324,7 @@
       case 'busy-tick': {
         if (next.run && (at - next.run.startedAt) > evt.limitMs) {
           const startedAt = next.run.startedAt;
-          effects = failRun(next, {
-            at,
-            code: 'stalled',
-            eventId: 'stalled:' + (startedAt || 0),
-            dedupeKey: evt.dedupeKey || null
-          });
+          effects = failRun(next, { at, code: 'stalled', eventId: 'stalled:' + (startedAt || 0) });
           next.lastRunStartedAt = typeof startedAt === 'number' ? startedAt : null;
         }
         break;

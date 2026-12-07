@@ -656,7 +656,11 @@
       let dirty = false;
       for (const effect of effects) {
         if (effect.type === 'notify') {
-          await dispatchNotify(effect, sourceEvent);
+          const notifyEffect = !effect.dedupeKey && sourceEvent
+            && sourceEvent.type === 'busy-tick' && sourceEvent.dedupeKey
+            ? Object.assign({}, effect, { dedupeKey: sourceEvent.dedupeKey })
+            : effect;
+          await dispatchNotify(notifyEffect, sourceEvent);
         } else if (effect.type === 'approval-resolved') {
           await clearApprovalNotifications(effect.ids);
           for (const id of effect.ids) {
