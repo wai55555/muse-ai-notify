@@ -33,10 +33,11 @@ A Chrome extension (Manifest V3) that observes **muse.ai** and adds:
 <p align="center"><img src="docs/images/popup.png" alt="Popup: per-kind settings" width="380"></p>
 
 > **Unofficial.** Not affiliated with Meta or muse.ai. By default the extension only observes
-> muse.ai (read-only). Automatic approval is opt-in and, while enabled, submits only
-> server-offered decisions for eligible requests through the page's existing connection. It
-> never sends conversation content anywhere, never changes permissions, and never synthesizes
-> clicks.
+> muse.ai. Two bounded writes exist: prompt history (on by default) replaces only the
+> composer text when you press ↑ / ↓ — it never sends, stores, or transmits prompt text;
+> automatic approval is opt-in and, while enabled, submits only server-offered decisions for
+> eligible requests through the page's existing connection. It never sends conversation
+> content anywhere, never changes permissions, and never synthesizes clicks.
 
 ## Install (development)
 
@@ -99,7 +100,7 @@ only (`chrome.storage` and IndexedDB). See [PRIVACY.md](PRIVACY.md).
 ## Testing
 
 ```bash
-npm test                # 224 tests, Node's built-in runner, no dependencies
+npm test                # 231 tests, Node's built-in runner, no dependencies
 npm run test:coverage   # V8 coverage
 node tools/make_fixture_html.js   # regenerate the Chrome smoke fixture
 ```
@@ -125,7 +126,7 @@ src/content/content.js        observation, wake relay, sidebar/visual painting
 src/background/               service worker, state machine driving, notifications, audio
 src/offscreen/                sound-only offscreen document
 src/popup/                    popup UI
-test/                         fake Chrome / fake DOM harness and 224 tests
+test/                         fake Chrome / fake DOM harness and 231 tests
 tools/                        icon generator and fixture generator
 docs/                         design records, probes, manual tests, Web Store notes
 doc/                          the v1 specification (Japanese)

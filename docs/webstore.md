@@ -1,7 +1,7 @@
 # Chrome Web Store 公開に向けた検討
 
-対象: `Muse Notify`（v1.1.0、Manifest V3、非公式拡張）
-最終更新: 2026-11-28
+対象: `Muse Notify`（v1.2.0、Manifest V3、非公式拡張）
+最終更新: 2026-12-07
 
 ## 結論（要約）
 
@@ -13,7 +13,8 @@
   「Meta / muse.ai とは無関係」の明記を必須とする（本リポジトリは `Muse Notify (Unofficial)`、
   日本語 UI では `Muse Notify（非公式）`）。
 - **次点のリスクは私的プロトコル依存**。Provider 面・DOM セレクタは予告なく変わり得る。
-  審査では「読み取り専用」「承認操作を行わない」「会話内容を送信しない」を説明し、
+  審査では「観測が中心で、書き込みは自動承認（既定 OFF）とプロンプト履歴（既定 ON・
+  ↑ / ↓ 時の composer テキスト置換のみ・自動送信なし）に限る」「会話内容を送信しない」を説明し、
   検出不能時はバッジ「!」と popup で可視化する設計を提示する。
 - **Phase 0 未実施**であることはストア上は問題にならないが、審査員の環境で検出できないと
   「機能しない」判定になり得る。提出前に実機プローブ（`docs/phase0-probes.md`）を完了し、
@@ -45,7 +46,7 @@
 - [ ] 公開範囲は最初 **Unlisted（限定公開）** で審査を通し、動作確認後に Public へ。
 - [ ] スクリーンショット 3〜5 枚（1280×800）: 設定、承認タブ、診断、サイドバー状態。
 - [ ] 小型プロモ画像 440×280、マーキー 1400×560（任意）。
-- [ ] リリースノート（ストアの「新機能」欄）に v1.1.0 の概要を英語で記載
+- [ ] リリースノート（ストアの「新機能」欄）に v1.2.0 の概要を英語で記載
       （GitHub Release は作らない方針だが、ストア欄は別）。
 
 ## 2. 名称・商標の整理
@@ -63,7 +64,9 @@
 > the page the user already has open and reports reply completion, approval requests, and
 > background-task completion through local sound, desktop notifications, a toolbar badge, and
 > a sidebar marker. An optional, off-by-default automatic-approval mode can submit eligible
-> approval decisions through the page's existing connection.
+> approval decisions through the page's existing connection. Prompt history (on by default,
+in tab memory only) recalls earlier prompts from the same chat when the user presses the
+arrow keys in the composer; it never sends automatically.
 
 ## 4. リスティング文案
 
@@ -159,7 +162,7 @@
 > ・/s/ の共有ページを監視対象から除外。
 > ・稼働中表示が残る問題と、停滞通知の重複を修正。
 
-### 言語別のストア表示（v1.1.0）
+### 言語別のストア表示（v1.2.0）
 
 Chrome Web Store の **名前と短い説明** は manifest の `_locales` から、**詳細説明** は
 デベロッパーダッシュボードの言語別設定から表示されます。
@@ -168,7 +171,7 @@ Chrome Web Store の **名前と短い説明** は manifest の `_locales` か�
   `name` / `short_name` / `description` / `action.default_title` /
   `commands.toggle-mute.description` を `__MSG_*__` に変更済み（`default_locale: en`）。
 - これにより Chrome の UI 言語に応じて拡張名と短い説明が切り替わります。
-  **manifest の変更は新しいパッケージのアップロードが必要**です（v1.1.0）。
+  **manifest の変更は新しいパッケージのアップロードが必要**です（v1.2.0）。
 - ストアの **詳細説明を日本語でも出す** には、ダッシュボードで追加します:
   1. Developer Dashboard → 対象アイテム → **Store listing**
   2. 言語セレクタ / **Add language** で **Japanese** を追加
@@ -179,9 +182,9 @@ Chrome Web Store の **名前と短い説明** は manifest の `_locales` か�
   日本語の名前・短い説明・詳細説明が表示されることを確認します。ストアの **Languages**
   にも Japanese が追加されます（manifest の locales 由来）。
 - Chrome Web Store API ではストア掲載文の更新はできないため、この手順は手動です。
-- **v1.1.0 は未提出**（U-A4）。方針は推奨 2: §11 の実機確認と現行版の審査状況を確認後、
-  **Unlisted で提出 → 問題なければ Public**。説明文・プライバシー表記のドラフトは
-  `store/listing-*.md` に更新済みです。
+- **提出は利用者の担当**（U-A4 の方針どおり §11 の実機確認と現行版の審査状況を確認後、
+  **Unlisted で提出 → 問題なければ Public**）。説明文・プライバシー表記のドラフトと
+  審査用コメントは `store/listing-*.md` / `store/reviewer-notes.md` に更新済みです。
 
 ### カテゴリ・言語
 
@@ -195,7 +198,7 @@ Chrome Web Store の **名前と短い説明** は manifest の `_locales` か�
 | Permission | Justification |
 | --- | --- |
 | `storage` | Persist the user's notification settings and a deduplication journal so the same event is not notified twice across restarts. |
-| `scripting` | Inject a self-contained function into the open muse.ai page to read pending approvals and task status. The same function is the only write path, used only by opt-in automatic approval (`egress.approval.decide`). |
+| `scripting` | Inject a self-contained function into the open muse.ai page to read pending approvals and task status. That function's only write path is used only by opt-in automatic approval (`egress.approval.decide`). Prompt history (on by default) separately replaces composer text in the content script only when the user presses ↑ / ↓; it never sends. |
 | `alarms` | Run a periodic (~30 s) rescan so completions are not missed when background timers are throttled. |
 | `notifications` | Show local desktop notifications for completion, approval, and failure events. |
 | `offscreen` | Play notification sounds through a dedicated offscreen document (`AUDIO_PLAYBACK` only). |
@@ -238,8 +241,10 @@ Chrome Web Store の **名前と短い説明** は manifest の `_locales` か�
 1. **なぜホスト権限が muse.ai 全体か** — DOM 観測とページ内 Provider の参照に必要。
    他サイトでは動作しない（content script の matches は `https://muse.ai/*`、共有ページの
    `/s/` は除外）。
-2. **自動操作ではないか** — 既定は読み取りのみ。自動承認は任意・既定 OFF で、有効時のみ
-   対象の承認にサーバ提示の decision を送る。拒否・DOM クリック・権限変更は行わない。
+2. **自動操作ではないか** — 観測が中心。自動承認は任意・既定 OFF で、有効時のみ対象の
+   承認にサーバ提示の decision を送る。プロンプト履歴は既定 ON だが、↑ / ↓ のときだけ
+   composer テキストを置換し、自動送信・保存・送信はしない。拒否・DOM クリック・
+   権限変更は行わない。
 3. **会話内容を送っているのでは** — 送らない。SW/通知/診断へ渡すのは ID・種別・状態・件数・
    ハッシュのみ。診断はマスク済み。
 4. **通知音の権利** — Web Audio による自前合成。第三者の音源ファイルを同梱しない。

@@ -45,6 +45,7 @@ function loadContent(doc, options) {
   return {
     Muse: sandbox.Muse,
     runtime,
+    fakeWindow,
     chrome: fake.chrome,
     fake,
     sent,
@@ -470,7 +471,9 @@ test('prompt history browses older and newer entries and restores the draft', ()
 
   assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), true);
   assert.equal(editable.textContent, 'first prompt');
-  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), true);
+  const oldest = keyEvent('ArrowUp', editable);
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(oldest), false, 'at the oldest entry Up is not consumed');
+  assert.equal(oldest.defaultPrevented, false);
   assert.equal(editable.textContent, 'first prompt', 'at the oldest entry Up changes nothing');
 
   assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowDown', editable)), true);
@@ -601,4 +604,178 @@ test('prompt history strips speaker labels and resets on conversation change', (
   doc.log.textContent = '';
   ctx.runtime.snapshot();
   assert.deepEqual(historyTexts(ctx), []);
+});
+
+function userItem(id, text) {
+  return h('div', {
+    'data-message-item': 'true',
+    'data-message-id': id,
+    'data-message-role': 'user'
+  }, [h('div', {}, [text])]);
+}
+
+test('prompt history syncs incrementally and keeps order when older messages load', () => {
+  const doc = buildMuseDom({
+    messages: [
+      { id: 'u2', role: 'user', text: 'beta' },
+      { id: 'u3', role: 'user', text: 'gamma' }
+    ]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  assert.deepEqual(historyTexts(ctx), ['beta', 'gamma']);
+
+  const first = userItem('u1', 'alpha');
+  first.parentElement = doc.log;
+  doc.log.children.unshift(first);
+  ctx.runtime.snapshot();
+  assert.deepEqual(historyTexts(ctx), ['alpha', 'beta', 'gamma']);
+
+  doc.log.appendChild(userItem('u4', 'delta'));
+  ctx.runtime.snapshot();
+  ctx.runtime.snapshot();
+  assert.deepEqual(historyTexts(ctx), ['alpha', 'beta', 'gamma', 'delta']);
+});
+
+test('disabling prompt history discards it and re-enabling resyncs only new prompts', () => {
+  const doc = buildMuseDom({
+    messages: [{ id: 'u1', role: 'user', text: 'alpha' }]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  assert.deepEqual(historyTexts(ctx), ['alpha']);
+
+  ctx.runtime.setPromptHistoryEnabled(false);
+  assert.deepEqual(historyTexts(ctx), [], 'history is discarded on disable');
+
+  doc.log.appendChild(userItem('u2', 'beta while off'));
+  ctx.runtime.snapshot();
+  ctx.runtime.setPromptHistoryEnabled(true);
+  assert.deepEqual(historyTexts(ctx), [], 'prompts sent while off are not harvested on re-enable');
+
+  doc.log.appendChild(userItem('u3', 'gamma after on'));
+  ctx.runtime.snapshot();
+  assert.deepEqual(historyTexts(ctx), ['gamma after on']);
+});
+
+test('enabling prompt history resyncs immediately without a snapshot', () => {
+  const doc = buildMuseDom({
+    messages: [{ id: 'u1', role: 'user', text: 'alpha' }]
+  });
+  const ctx = loadContent(doc);
+  assert.equal(ctx.runtime.runtime.promptHistoryEnabled, false);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  assert.deepEqual(historyTexts(ctx), ['alpha']);
+});
+
+test('browsing survives a history sync and keeps the draft', () => {
+  const doc = buildMuseDom({
+    messages: [
+      { id: 'u1', role: 'user', text: 'alpha' },
+      { id: 'u2', role: 'user', text: 'beta' }
+    ]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const editable = addEditable(doc, 'keep me');
+  editable.selectionStart = 0;
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), true);
+  assert.equal(editable.textContent, 'beta');
+
+  doc.log.appendChild(userItem('u3', 'gamma'));
+  ctx.runtime.snapshot();
+  assert.notEqual(ctx.runtime.runtime.promptNav, null, 'sync does not cancel browsing');
+
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowDown', editable)), true);
+  assert.equal(editable.textContent, 'gamma');
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowDown', editable)), true);
+  assert.equal(editable.textContent, 'keep me', 'the stashed draft survives the sync');
+});
+
+test('prompt history refuses to enter after a conversation change before snapshot', () => {
+  const doc = buildMuseDom({
+    messages: [{ id: 'u1', role: 'user', text: 'alpha' }]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const editable = addEditable(doc, '');
+  doc.location.pathname = '/c/conv-beta-456';
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), false);
+  assert.equal(editable.textContent, '');
+  assert.deepEqual(historyTexts(ctx), []);
+});
+
+test('contenteditable path: block-aware first line, execCommand insert, caret end, listener releases', async () => {
+  const doc = buildMuseDom({
+    messages: [{ id: 'u1', role: 'user', text: 'alpha' }]
+  });
+  const ctx = loadContent(doc);
+  const composer = doc.querySelector('[data-hatch-composer-root]');
+  const editable = h('div', { contenteditable: 'true' }, [
+    h('div', {}, ['first line']),
+    h('div', {}, ['second line'])
+  ]);
+  composer.appendChild(editable);
+  const firstText = editable.children[0].children[0];
+  const secondText = editable.children[1].children[0];
+  let caret = { startContainer: secondText, startOffset: 2 };
+  let collapsedToEnd = false;
+  ctx.fakeWindow.getSelection = () => ({
+    rangeCount: 1,
+    getRangeAt: () => caret,
+    removeAllRanges() {},
+    addRange() {}
+  });
+  doc.createRange = () => ({
+    selectNodeContents() {},
+    collapse(toEnd) { if (toEnd === false) collapsedToEnd = true; },
+    setEnd() {},
+    cloneRange() { return this; },
+    toString() { return ''; }
+  });
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    editable.textContent = value;
+    editable.dispatchEvent({ type: 'input', target: editable });
+    return true;
+  };
+
+  ctx.runtime.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(historyTexts(ctx), ['alpha']);
+  const fire = (type, extra) => editable.dispatchEvent(Object.assign({
+    type, target: editable, preventDefault() {}, stopPropagation() {}
+  }, extra || {}));
+
+  fire('keydown', { key: 'ArrowUp' });
+  assert.equal(editable.textContent, 'first linesecond line', 'second block line does not enter history');
+
+  caret = { startContainer: firstText, startOffset: 0 };
+  fire('keydown', { key: 'ArrowUp' });
+  assert.equal(editable.textContent, 'alpha');
+  assert.equal(collapsedToEnd, true, 'caret is placed at the end after insertion');
+  assert.notEqual(ctx.runtime.runtime.promptNav, null, 'our own input event does not cancel browsing');
+
+  fire('keydown', { key: 'Home' });
+  assert.equal(ctx.runtime.runtime.promptNav, null, 'Home exits browsing');
+
+  caret = { startContainer: editable, startOffset: 0 };
+  fire('keydown', { key: 'ArrowUp' });
+  assert.notEqual(ctx.runtime.runtime.promptNav, null);
+  fire('compositionstart');
+  assert.equal(ctx.runtime.runtime.promptNav, null, 'composition start exits browsing');
+
+  fire('keydown', { key: 'ArrowUp' });
+  assert.notEqual(ctx.runtime.runtime.promptNav, null);
+  fire('click');
+  assert.equal(ctx.runtime.runtime.promptNav, null, 'mouse click exits browsing');
+
+  fire('keydown', { key: 'ArrowUp' });
+  assert.notEqual(ctx.runtime.runtime.promptNav, null);
+  fire('focusout', { relatedTarget: null });
+  assert.equal(ctx.runtime.runtime.promptNav, null, 'focus leaving the composer exits browsing');
 });

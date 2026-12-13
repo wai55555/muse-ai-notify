@@ -51,6 +51,7 @@
       promptHistoryEntries: [],
       promptHistoryIds: {},
       promptHistoryConversationId: null,
+      promptHistoryBaseline: false,
       promptNav: null,
       promptInserting: false
     };
@@ -697,6 +698,7 @@
       runtime.promptHistoryEntries = [];
       runtime.promptHistoryIds = {};
       runtime.promptHistoryConversationId = conversationId || null;
+      runtime.promptHistoryBaseline = false;
       runtime.promptNav = null;
       runtime.promptInserting = false;
     }
@@ -706,8 +708,61 @@
     }
 
     function setPromptHistoryEnabled(enabled) {
-      runtime.promptHistoryEnabled = enabled === true;
-      if (!runtime.promptHistoryEnabled) exitPromptNav();
+      const next = enabled === true;
+      const was = runtime.promptHistoryEnabled === true;
+      runtime.promptHistoryEnabled = next;
+      if (!next) {
+        exitPromptNav();
+        runtime.promptHistoryEntries = [];
+        runtime.promptHistoryIds = {};
+        runtime.promptHistoryBaseline = true;
+        try {
+          const items = dom.collectMessages(doc, sel).items || [];
+          items.forEach((item, index) => {
+            if (item && item.role === 'user') {
+              runtime.promptHistoryIds[String(item.id || ('idx-' + index))] = true;
+            }
+          });
+          prunePromptHistoryIds();
+        } catch (err) { /* ignore */ }
+        return;
+      }
+      if (!was) {
+        runtime.conversationId = currentConversationId() || runtime.conversationId;
+        if (runtime.promptHistoryConversationId !== runtime.conversationId) {
+          resetPromptHistory(runtime.conversationId);
+        }
+        try {
+          const currentItems = dom.collectMessages(doc, sel).items || [];
+          if (runtime.promptHistoryBaseline) {
+            // Re-enable after a disable: everything already on screen counts
+            // as the baseline, including prompts sent while it was off.
+            currentItems.forEach((item, index) => {
+              if (item && item.role === 'user') {
+                runtime.promptHistoryIds[String(item.id || ('idx-' + index))] = true;
+              }
+            });
+          }
+          runtime.promptHistoryBaseline = false;
+          syncPromptHistory(currentItems);
+        } catch (err) { /* ignore */ }
+      }
+    }
+
+    function prunePromptHistoryIds() {
+      const ph = (cfg && cfg.promptHistory) || {};
+      const maxIds = typeof ph.maxIds === 'number' && ph.maxIds > 0 ? ph.maxIds : 500;
+      const keys = Object.keys(runtime.promptHistoryIds);
+      if (keys.length <= maxIds) return;
+      const entryIds = {};
+      for (const entry of runtime.promptHistoryEntries) entryIds[entry.id] = true;
+      let excess = keys.length - maxIds;
+      for (const key of keys) {
+        if (excess <= 0) break;
+        if (entryIds[key]) continue;
+        delete runtime.promptHistoryIds[key];
+        excess -= 1;
+      }
     }
 
     function cleanPromptHistoryText(text) {
@@ -731,6 +786,7 @@
       while (total > limits.maxChars && entries.length > 0) {
         total -= entries.shift().text.length;
       }
+      prunePromptHistoryIds();
     }
 
     function syncPromptHistory(items) {
@@ -744,11 +800,11 @@
       for (let i = 0; i < items.length; i += 1) {
         const item = items[i];
         if (!item || item.role !== 'user') continue;
-        const text = cleanPromptHistoryText(item.text);
-        if (!text) continue;
         const id = String(item.id || ('idx-' + i));
         if (runtime.promptHistoryIds[id]) continue;
         runtime.promptHistoryIds[id] = true;
+        const text = cleanPromptHistoryText(item.text);
+        if (!text) continue;
         let insertAt = entries.length;
         let previous = null;
         for (let j = i - 1; j >= 0; j -= 1) {
@@ -769,8 +825,13 @@
         entries.splice(insertAt, 0, { id, text });
         added = true;
       }
-      if (added) prunePromptHistory();
-      if (added && runtime.promptNav) exitPromptNav();
+      if (added) {
+        prunePromptHistory();
+        if (runtime.promptNav && runtime.promptNav.id) {
+          const idx = entries.findIndex((entry) => entry.id === runtime.promptNav.id);
+          if (idx >= 0) runtime.promptNav.index = idx;
+        }
+      }
     }
 
     function isDescendantOf(node, ancestor) {
@@ -949,6 +1010,43 @@
       return ok;
     }
 
+    function textBeforeCaret(el, range) {
+      let out = '';
+      let done = false;
+      const blockTags = ['DIV', 'P', 'LI', 'TR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'PRE'];
+      const visit = (node) => {
+        if (done || !node) return;
+        if (node.nodeType === 3) {
+          if (node === range.startContainer) {
+            out += String(node.nodeValue || '').slice(0, range.startOffset || 0);
+            done = true;
+          } else {
+            out += String(node.nodeValue || '');
+          }
+          return;
+        }
+        if (node.nodeType !== 1) return;
+        if ((node.tagName || '') === 'BR') {
+          out += '\n';
+          if (node === range.startContainer) done = true;
+          return;
+        }
+        const isBlock = blockTags.indexOf(node.tagName || '') !== -1;
+        if (node !== el && isBlock && out && out.charAt(out.length - 1) !== '\n') out += '\n';
+        const children = node.children || [];
+        if (node === range.startContainer) {
+          const upto = typeof range.startOffset === 'number' ? range.startOffset : children.length;
+          for (let i = 0; i < upto && i < children.length; i += 1) visit(children[i]);
+          done = true;
+          return;
+        }
+        for (let i = 0; i < children.length; i += 1) visit(children[i]);
+        if (node !== el && isBlock && !done && out && out.charAt(out.length - 1) !== '\n') out += '\n';
+      };
+      visit(el);
+      return out;
+    }
+
     function isFirstLine(el) {
       const text = readEditableText(el);
       if (!text) return true;
@@ -962,10 +1060,7 @@
         if (selection && selection.rangeCount > 0) {
           const range = selection.getRangeAt(0);
           if (range && isDescendantOf(range.startContainer, el)) {
-            const pre = range.cloneRange();
-            pre.selectNodeContents(el);
-            pre.setEnd(range.startContainer, range.startOffset);
-            return String(pre.toString()).indexOf('\n') === -1;
+            return textBeforeCaret(el, range).indexOf('\n') === -1;
           }
         }
       } catch (err) { /* ignore */ }
@@ -990,6 +1085,12 @@
       const found = findComposerEditable(event.target);
       if (!found) return false;
       const editable = found.editable;
+      const currentConv = currentConversationId();
+      if (runtime.promptHistoryConversationId !== currentConv) {
+        if (currentConv) resetPromptHistory(currentConv);
+        else exitPromptNav();
+        return false;
+      }
       if (navKeys.indexOf(key) !== -1) {
         if (runtime.promptNav) exitPromptNav();
         return false;
@@ -1006,13 +1107,15 @@
       if (runtime.promptNav) {
         const entries = runtime.promptHistoryEntries;
         if (entries.length === 0) { exitPromptNav(); return false; }
-        let index = runtime.promptNav.index;
+        let index = entries.findIndex((entry) => entry.id === runtime.promptNav.id);
+        if (index < 0) index = Math.max(0, Math.min(runtime.promptNav.index || 0, entries.length - 1));
         if (key === 'ArrowUp') {
-          if (index <= 0) { preventPromptEvent(event); return true; }
+          if (index <= 0) return false;
           index -= 1;
           const ok = setEditableText(editable, entries[index].text);
           if (!ok) { exitPromptNav(); return false; }
           runtime.promptNav.index = index;
+          runtime.promptNav.id = entries[index].id;
           preventPromptEvent(event);
           return true;
         }
@@ -1021,6 +1124,7 @@
           const ok = setEditableText(editable, entries[index].text);
           if (!ok) { exitPromptNav(); return false; }
           runtime.promptNav.index = index;
+          runtime.promptNav.id = entries[index].id;
           preventPromptEvent(event);
           return true;
         }
@@ -1040,7 +1144,7 @@
       const target = entries[entries.length - 1];
       const ok = setEditableText(editable, target.text);
       if (!ok) return false;
-      runtime.promptNav = { index: entries.length - 1, draft };
+      runtime.promptNav = { index: entries.length - 1, id: target.id, draft };
       preventPromptEvent(event);
       return true;
     }

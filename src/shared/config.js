@@ -140,7 +140,8 @@
 
     promptHistory: {
       maxEntries: 50,
-      maxChars: 1000000
+      maxChars: 1000000,
+      maxIds: 500
     },
 
     thresholds: {

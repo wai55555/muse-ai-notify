@@ -35,8 +35,11 @@ This extension is not affiliated with Meta or muse.ai.
 - Purple toolbar badge, `A` marker, and popup banner while automatic approval is on.
 - A 60-second per-run limit; remaining approvals are deferred to the next scan.
 - Share pages under `/s/` are excluded from monitoring.
-- Optional prompt history (↑ / ↓ in the composer), kept only in tab memory.
 - Stale running markers and duplicate stalled notifications are fixed.
+
+## What's new in 1.2.0
+
+- Prompt history is on by default: press ↑ / ↓ in the composer to recall earlier prompts from the same chat (up to 50, tab memory only). Turn it off in the popup at any time.
 
 ## Category
 
