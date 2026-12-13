@@ -6,7 +6,7 @@ Muse Notify (Unofficial)
 
 ## Short description (≤132 characters)
 
-Unofficial muse.ai helper: sound and desktop notifications, sidebar status, and opt-in automatic approval (default off).
+Unofficial muse.ai helper: notifications, sidebar status, prompt history (↑/↓ recall, on by default), and opt-in auto-approval.
 
 ## Detailed description
 
@@ -22,7 +22,7 @@ Muse Notify is an unofficial companion for muse.ai. It watches the muse.ai tab y
 - **Settings** — per-kind sound, volume, foreground sound/balloon, visual notifications, minimum generation time, priority, global or timed mute, custom sounds, and test fire.
 - **Diagnostics** — detection health, playback attempts, reasons a notification was suppressed, undetermined sessions, and a masked diagnostics copy. No telemetry.
 
-Privacy: no data collection and no network requests. Conversation content never leaves the page. The extension never changes permissions and never reloads your tabs. Automatic approval is off by default and only submits server-offered decisions while enabled. It runs only on `https://muse.ai/*` chat pages; `/s/` share pages are excluded.
+Privacy: no data collection and no network requests. Conversation content never leaves the page. The extension never changes permissions and never reloads your tabs. Prompt history stays only in tab memory and is never stored or sent. Automatic approval is off by default and only submits server-offered decisions while enabled. It runs only on `https://muse.ai/*` chat pages; `/s/` share pages are excluded.
 
 The extension UI follows the browser language (Japanese or English).
 
