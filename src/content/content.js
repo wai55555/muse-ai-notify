@@ -710,9 +710,21 @@
       if (!runtime.promptHistoryEnabled) exitPromptNav();
     }
 
+    function cleanPromptHistoryText(text) {
+      // User bubbles carry a speaker label such as "自分:" / "You:" before the
+      // body. Drop exactly one leading label so recalls start with the prompt.
+      return String(text || '')
+        .replace(/^(?:自分|You|Me)\s*[:：]\s*/, '')
+        .replace(/^(?:自分|You|Me)\s*\n\s*/, '')
+        .trim();
+    }
+
     function prunePromptHistory() {
       const limits = promptHistoryLimits();
       const entries = runtime.promptHistoryEntries;
+      for (let i = entries.length - 1; i > 0; i -= 1) {
+        if (entries[i].text === entries[i - 1].text) entries.splice(i, 1);
+      }
       while (entries.length > limits.maxEntries) entries.shift();
       let total = 0;
       for (const entry of entries) total += entry.text.length;
@@ -732,7 +744,7 @@
       for (let i = 0; i < items.length; i += 1) {
         const item = items[i];
         if (!item || item.role !== 'user') continue;
-        const text = String(item.text || '').trim();
+        const text = cleanPromptHistoryText(item.text);
         if (!text) continue;
         const id = String(item.id || ('idx-' + i));
         if (runtime.promptHistoryIds[id]) continue;

@@ -16,7 +16,7 @@ steps. Do not include conversation content or account credentials.
 ## Design boundaries
 
 The extension observes muse.ai read-only by default. Automatic approval is the single
-page-write RPC feature. Prompt history (opt-in, off by default) is the second bounded
+page-write RPC feature. Prompt history (on by default; turn it off in the popup) is the second bounded
 exception: while browsing that history with the arrow keys, it replaces only the composer
 text — it never sends a prompt, clicks anything, or touches attachments. Draft text is
 stashed and restored, manual edits exit browsing without losing the edit, and the history

@@ -175,13 +175,15 @@ test('auto-approve settings default OFF and normalize invalid scopes to network 
   assert.equal(missing.version, 4);
 });
 
-test('prompt history settings default OFF in schema v4', () => {
+test('prompt history settings default ON in schema v4', () => {
   const Muse = load();
-  assert.deepEqual(plain(Muse.settings.defaults().global.promptHistory), { enabled: false });
-  const enabled = Muse.settings.normalize({ global: { promptHistory: { enabled: true } } });
-  assert.deepEqual(plain(enabled.global.promptHistory), { enabled: true });
+  assert.deepEqual(plain(Muse.settings.defaults().global.promptHistory), { enabled: true });
+  const caught = Muse.settings.normalize({ global: { promptHistory: { enabled: true } } });
+  assert.deepEqual(plain(caught.global.promptHistory), { enabled: true });
+  const off = Muse.settings.normalize({ global: { promptHistory: { enabled: false } } });
+  assert.deepEqual(plain(off.global.promptHistory), { enabled: false });
   const broken = Muse.settings.normalize({ global: { promptHistory: { enabled: 'yes' } } });
-  assert.deepEqual(plain(broken.global.promptHistory), { enabled: false });
+  assert.deepEqual(plain(broken.global.promptHistory), { enabled: true });
   const missing = Muse.settings.normalize({ global: { enabled: true } });
-  assert.deepEqual(plain(missing.global.promptHistory), { enabled: false });
+  assert.deepEqual(plain(missing.global.promptHistory), { enabled: true });
 });

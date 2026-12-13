@@ -582,14 +582,19 @@ test('prompt history refuses to enter with attachments and fails closed on inser
   assert.equal(area.value, 'alpha', 'a textarea insert is recognized through execCommand');
 });
 
-test('prompt history resets on conversation change and never enters snapshots', () => {
+test('prompt history strips speaker labels and resets on conversation change', () => {
   const doc = buildMuseDom({
-    messages: [{ id: 'u1', role: 'user', text: 'secret prompt body' }]
+    messages: [
+      { id: 'u1', role: 'user', text: 'secret prompt body' },
+      { id: 'u2', role: 'user', text: '自分:続けて' },
+      { id: 'u3', role: 'user', text: '自分：続けて' },
+      { id: 'u4', role: 'user', text: 'You: keep going' }
+    ]
   });
   const ctx = loadContent(doc);
   ctx.runtime.setPromptHistoryEnabled(true);
   const snap = ctx.runtime.snapshot();
-  assert.deepEqual(historyTexts(ctx), ['secret prompt body']);
+  assert.deepEqual(historyTexts(ctx), ['secret prompt body', '続けて', 'keep going']);
   assert.equal(JSON.stringify(snap).includes('secret prompt body'), false);
 
   doc.location.pathname = '/c/conv-beta-456';

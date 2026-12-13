@@ -56,7 +56,7 @@
         mute: { all: false, until: null },
         theme: 'auto',
         autoApprove: { enabled: false, scope: 'network' },
-        promptHistory: { enabled: false }
+        promptHistory: { enabled: true }
       },
       types
     };
@@ -154,10 +154,10 @@
       enabled: asBool(auto.enabled, false),
       scope: asString(auto.scope, 'network', ['network', 'all'])
     };
-    // Prompt history (v1.2): default OFF; text stays in the content script only.
+    // Prompt history (v1.2): default ON; text stays in the content script only.
     const promptHistory = isPlainObject(merged.global.promptHistory) ? merged.global.promptHistory : {};
     merged.global.promptHistory = {
-      enabled: asBool(promptHistory.enabled, false)
+      enabled: asBool(promptHistory.enabled, true)
     };
 
     // types

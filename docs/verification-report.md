@@ -140,7 +140,7 @@ document を `test/fixtures/muse-page.html` に差し替えて主要経路を実
 
 ## 4.5 1.2.0 の追加（プロンプト履歴）
 
-- **既定 OFF**。設定スキーマ v4 の `global.promptHistory.enabled`。有効化は popup の
+- **既定 ON**。設定スキーマ v4 の `global.promptHistory.enabled`。無効化は popup の
   トグルだけ。権限の追加なし、バージョンは 1.2.0。
 - **履歴**: 会話ごとに最大50件（合計1,000,000文字まで）、連続重複を畳む。保持は
   content script のメモリ内のみで、storage・SW・診断へは送らない。再読み込み・
