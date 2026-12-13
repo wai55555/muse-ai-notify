@@ -698,7 +698,6 @@
       runtime.promptHistoryEntries = [];
       runtime.promptHistoryIds = {};
       runtime.promptHistoryConversationId = conversationId || null;
-      runtime.promptHistoryBaseline = false;
       runtime.promptNav = null;
       runtime.promptInserting = false;
     }
@@ -1033,7 +1032,7 @@
         }
         const isBlock = blockTags.indexOf(node.tagName || '') !== -1;
         if (node !== el && isBlock && out && out.charAt(out.length - 1) !== '\n') out += '\n';
-        const children = node.children || [];
+        const children = node.childNodes || node.children || [];
         if (node === range.startContainer) {
           const upto = typeof range.startOffset === 'number' ? range.startOffset : children.length;
           for (let i = 0; i < upto && i < children.length; i += 1) visit(children[i]);
@@ -1041,7 +1040,7 @@
           return;
         }
         for (let i = 0; i < children.length; i += 1) visit(children[i]);
-        if (node !== el && isBlock && !done && out && out.charAt(out.length - 1) !== '\n') out += '\n';
+        if (node !== el && isBlock && !done) out += '\n';
       };
       visit(el);
       return out;

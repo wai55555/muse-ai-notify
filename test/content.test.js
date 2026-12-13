@@ -627,8 +627,7 @@ test('prompt history syncs incrementally and keeps order when older messages loa
   assert.deepEqual(historyTexts(ctx), ['beta', 'gamma']);
 
   const first = userItem('u1', 'alpha');
-  first.parentElement = doc.log;
-  doc.log.children.unshift(first);
+  doc.log.insertBefore(first, doc.log.childNodes[0] || null);
   ctx.runtime.snapshot();
   assert.deepEqual(historyTexts(ctx), ['alpha', 'beta', 'gamma']);
 
@@ -722,6 +721,14 @@ test('contenteditable path: block-aware first line, execCommand insert, caret en
   composer.appendChild(editable);
   const firstText = editable.children[0].children[0];
   const secondText = editable.children[1].children[0];
+  // Real DOM `children` contains elements only; `childNodes` has the text nodes.
+  for (const node of [editable, editable.children[0], editable.children[1]]) {
+    Object.defineProperty(node, 'childNodes', { value: node.children.slice(), configurable: true });
+    Object.defineProperty(node, 'children', {
+      value: node.children.filter((child) => child.nodeType === 1),
+      configurable: true
+    });
+  }
   let caret = { startContainer: secondText, startOffset: 2 };
   let collapsedToEnd = false;
   ctx.fakeWindow.getSelection = () => ({
@@ -754,6 +761,16 @@ test('contenteditable path: block-aware first line, execCommand insert, caret en
   fire('keydown', { key: 'ArrowUp' });
   assert.equal(editable.textContent, 'first linesecond line', 'second block line does not enter history');
 
+  const emptyFirst = h('div', { contenteditable: 'true' }, [
+    h('div', {}, ['']),
+    h('div', {}, ['second block'])
+  ]);
+  composer.appendChild(emptyFirst);
+  caret = { startContainer: emptyFirst.children[0].childNodes[0] || emptyFirst.children[1].children[0], startOffset: 1 };
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', emptyFirst)), false,
+    'a caret in the second block is not the first line even when block one is empty');
+  composer.removeChild(emptyFirst);
+
   caret = { startContainer: firstText, startOffset: 0 };
   fire('keydown', { key: 'ArrowUp' });
   assert.equal(editable.textContent, 'alpha');
@@ -778,4 +795,27 @@ test('contenteditable path: block-aware first line, execCommand insert, caret en
   assert.notEqual(ctx.runtime.runtime.promptNav, null);
   fire('focusout', { relatedTarget: null });
   assert.equal(ctx.runtime.runtime.promptNav, null, 'focus leaving the composer exits browsing');
+});
+
+test('the disable baseline survives a conversation switch while off', () => {
+  const doc = buildMuseDom({
+    messages: [{ id: 'u1', role: 'user', text: 'alpha' }]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  assert.deepEqual(historyTexts(ctx), ['alpha']);
+
+  ctx.runtime.setPromptHistoryEnabled(false);
+  doc.location.pathname = '/c/conv-beta-456';
+  doc.log.textContent = '';
+  doc.log.appendChild(userItem('u9', 'sent while off in the new chat'));
+  ctx.runtime.snapshot();
+
+  ctx.runtime.setPromptHistoryEnabled(true);
+  assert.deepEqual(historyTexts(ctx), [], 'messages shown at re-enable are the baseline');
+
+  doc.log.appendChild(userItem('u10', 'after on'));
+  ctx.runtime.snapshot();
+  assert.deepEqual(historyTexts(ctx), ['after on']);
 });
