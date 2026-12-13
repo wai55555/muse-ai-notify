@@ -408,3 +408,192 @@ test('keeps runStartedAt across a brief stop-button gap', () => {
   assert.equal(restarted.stopActive, 1);
   assert.notEqual(restarted.runStartedAt, startedAt, 'a gap beyond the grace period starts a new run');
 });
+
+/* Prompt history (v1.2): in-memory per-conversation recall via ArrowUp/Down. */
+
+function addEditable(doc, text) {
+  const composer = doc.querySelector('[data-hatch-composer-root]');
+  const editable = h('div', { contenteditable: 'true' }, [text || '']);
+  editable.selectionStart = 0;
+  editable.selectionEnd = 0;
+  composer.appendChild(editable);
+  return editable;
+}
+
+function keyEvent(key, target, extra) {
+  return Object.assign({
+    key,
+    target,
+    defaultPrevented: false,
+    preventDefault() { this.defaultPrevented = true; },
+    stopPropagation() {}
+  }, extra || {});
+}
+
+function historyTexts(ctx) {
+  return Array.from(ctx.runtime.runtime.promptHistoryEntries).map((entry) => entry.text);
+}
+
+test('prompt history keeps at most 50 entries and collapses consecutive duplicates', () => {
+  const messages = [];
+  for (let i = 0; i < 55; i += 1) {
+    messages.push({ id: 'u' + i, role: 'user', text: i === 10 ? 'prompt-9' : 'prompt-' + i });
+  }
+  const doc = buildMuseDom({ messages });
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const texts = historyTexts(ctx);
+  assert.equal(texts.length, 50);
+  assert.equal(texts[0], 'prompt-4');
+  assert.equal(texts[texts.length - 1], 'prompt-54');
+  for (let i = 1; i < texts.length; i += 1) assert.notEqual(texts[i], texts[i - 1]);
+});
+
+test('prompt history browses older and newer entries and restores the draft', () => {
+  const doc = buildMuseDom({
+    messages: [
+      { id: 'u1', role: 'user', text: 'first prompt' },
+      { id: 'u2', role: 'user', text: 'second prompt' }
+    ]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const editable = addEditable(doc, 'my draft');
+  editable.selectionStart = 0;
+
+  let event = keyEvent('ArrowUp', editable);
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(event), true);
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(editable.textContent, 'second prompt');
+
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), true);
+  assert.equal(editable.textContent, 'first prompt');
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), true);
+  assert.equal(editable.textContent, 'first prompt', 'at the oldest entry Up changes nothing');
+
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowDown', editable)), true);
+  assert.equal(editable.textContent, 'second prompt');
+
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowDown', editable)), true);
+  assert.equal(editable.textContent, 'my draft', 'past the newest entry the draft is restored');
+  assert.equal(ctx.runtime.runtime.promptNav, null);
+});
+
+test('browsing is position-independent but entry requires the first line', () => {
+  const doc = buildMuseDom({
+    messages: [
+      { id: 'u1', role: 'user', text: 'alpha' },
+      { id: 'u2', role: 'user', text: 'beta' }
+    ]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const editable = addEditable(doc, 'line one\nline two');
+  editable.selectionStart = 9; // second line: must not enter history
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), false);
+  assert.equal(editable.textContent, 'line one\nline two');
+
+  editable.selectionStart = 0;
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), true);
+  assert.equal(editable.textContent, 'beta');
+  editable.selectionStart = 2; // move caret into the middle while browsing
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), true);
+  assert.equal(editable.textContent, 'alpha');
+});
+
+test('a manual edit while browsing exits browsing and keeps the edit as the draft', () => {
+  const doc = buildMuseDom({
+    messages: [
+      { id: 'u1', role: 'user', text: 'alpha' },
+      { id: 'u2', role: 'user', text: 'beta' }
+    ]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const editable = addEditable(doc, '');
+  ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable));
+  assert.equal(editable.textContent, 'beta');
+
+  editable.textContent = 'beta edited';
+  ctx.runtime.onPromptHistoryInput({ target: editable });
+  assert.equal(ctx.runtime.runtime.promptNav, null);
+
+  editable.selectionStart = 0;
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), true);
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('Escape', editable)), true);
+  assert.equal(editable.textContent, 'beta edited', 'Escape restores the edited draft');
+});
+
+test('prompt history does nothing while disabled, composing, or with modifiers', () => {
+  const doc = buildMuseDom({
+    messages: [{ id: 'u1', role: 'user', text: 'alpha' }]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.snapshot();
+  assert.deepEqual(historyTexts(ctx), [], 'no harvesting while disabled');
+  const editable = addEditable(doc, 'draft');
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), false);
+
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  assert.deepEqual(historyTexts(ctx), ['alpha']);
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable, { isComposing: true })), false);
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable, { ctrlKey: true })), false);
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable, { shiftKey: true })), false);
+  assert.equal(editable.textContent, 'draft');
+});
+
+test('prompt history refuses to enter with attachments and fails closed on insert failure', () => {
+  const doc = buildMuseDom({
+    messages: [{ id: 'u1', role: 'user', text: 'alpha' }]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const composer = doc.querySelector('[data-hatch-composer-root]');
+  const editable = addEditable(doc, 'draft');
+
+  const attachment = h('div', { 'data-testid': 'composer-attachment-chip' });
+  composer.appendChild(attachment);
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), false);
+  assert.equal(editable.textContent, 'draft');
+  composer.removeChild(attachment);
+
+  doc.execCommand = () => false;
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), false);
+  assert.equal(editable.textContent, 'draft', 'a failed insert leaves the text untouched');
+  assert.equal(ctx.runtime.runtime.promptNav, null);
+
+  const area = h('textarea', {});
+  area.value = 'draft';
+  area.selectionStart = 0;
+  area.selectionEnd = 0;
+  composer.appendChild(area);
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    area.value = value;
+    return true;
+  };
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', area)), true);
+  assert.equal(area.value, 'alpha', 'a textarea insert is recognized through execCommand');
+});
+
+test('prompt history resets on conversation change and never enters snapshots', () => {
+  const doc = buildMuseDom({
+    messages: [{ id: 'u1', role: 'user', text: 'secret prompt body' }]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  const snap = ctx.runtime.snapshot();
+  assert.deepEqual(historyTexts(ctx), ['secret prompt body']);
+  assert.equal(JSON.stringify(snap).includes('secret prompt body'), false);
+
+  doc.location.pathname = '/c/conv-beta-456';
+  doc.log.textContent = '';
+  ctx.runtime.snapshot();
+  assert.deepEqual(historyTexts(ctx), []);
+});

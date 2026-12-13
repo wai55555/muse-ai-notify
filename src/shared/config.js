@@ -138,6 +138,11 @@
       defaultScope: 'network'
     },
 
+    promptHistory: {
+      maxEntries: 50,
+      maxChars: 1000000
+    },
+
     thresholds: {
       defaultReplyMs: 0,
       defaultBackgroundMs: 0,

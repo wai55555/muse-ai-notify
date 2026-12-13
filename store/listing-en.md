@@ -15,6 +15,7 @@ Muse Notify is an unofficial companion for muse.ai. It watches the muse.ai tab y
 - **Reply completion** — a sound and a desktop notification when a reply finishes. Short replies are included by default; the minimum generation time is configurable.
 - **Approval requests** — an immediate notification with the approval type. The notification is cleared when the request is resolved.
 - **Background tasks** — completion of background work, plus a separate failure channel (quota, refusal, delivery unconfirmed, type mismatch, system cancellation, stalled).
+- **Prompt history (opt-in, default OFF)** — press ↑ / ↓ in the composer to recall prompts you sent earlier in the same chat (up to 50). History stays only in tab memory: it is never stored or sent, your draft is restored when you browse past the newest entry, and nothing is sent on your behalf.
 - **Automatic approval (opt-in, default OFF)** — when explicitly enabled, approves eligible muse.ai approval requests (network only, or all non-payment types) through the page's existing connection. It never denies, never invents a scope, never clicks the DOM, and always excludes checkout/payment requests. Every enable requires a risk confirmation. A run is limited to 60 seconds; remaining approvals continue on the next scan. While it is on, the toolbar badge is purple and the popup shows an active-mode banner.
 - **Sidebar status** — running / waiting-for-approval / done-unread markers on side-chat rows, drawn with CSS pseudo-elements. The page text is never modified.
 - **Visual channels** — toolbar badge, tooltip, and a favicon dot on the tab that owns the event.
@@ -34,6 +35,7 @@ This extension is not affiliated with Meta or muse.ai.
 - Purple toolbar badge, `A` marker, and popup banner while automatic approval is on.
 - A 60-second per-run limit; remaining approvals are deferred to the next scan.
 - Share pages under `/s/` are excluded from monitoring.
+- Optional prompt history (↑ / ↓ in the composer), kept only in tab memory.
 - Stale running markers and duplicate stalled notifications are fixed.
 
 ## Category

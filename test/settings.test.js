@@ -135,7 +135,7 @@ test('notifies for short replies by default (threshold 0, user decision)', () =>
 
 test('migrates the v1 default threshold (5s) to the new default (0) (settings schema v3)', () => {
   const Muse = load();
-  assert.equal(Muse.settings.VERSION, 3);
+  assert.equal(Muse.settings.VERSION, 4);
 
   const migrated = Muse.settings.normalize({
     version: 1,
@@ -148,7 +148,7 @@ test('migrates the v1 default threshold (5s) to the new default (0) (settings sc
   assert.equal(migrated.types.reply.minDurationMs, 0);
   assert.equal(migrated.types.background.minDurationMs, 0);
   assert.equal(migrated.types.reply.volume, 0.4, '他の設定は保持する');
-  assert.equal(migrated.version, 3);
+  assert.equal(migrated.version, 4);
 
   const explicit = Muse.settings.normalize({
     version: 1,
@@ -161,7 +161,7 @@ test('migrates the v1 default threshold (5s) to the new default (0) (settings sc
 test('auto-approve settings default OFF and normalize invalid scopes to network (schema v3)', () => {
   const Muse = load();
   const defaults = Muse.settings.defaults();
-  assert.equal(Muse.settings.VERSION, 3);
+  assert.equal(Muse.settings.VERSION, 4);
   assert.deepEqual(plain(defaults.global.autoApprove), { enabled: false, scope: 'network' });
 
   const enabled = Muse.settings.normalize({ global: { autoApprove: { enabled: true, scope: 'all' } } });
@@ -172,5 +172,16 @@ test('auto-approve settings default OFF and normalize invalid scopes to network 
 
   const missing = Muse.settings.normalize({ global: { enabled: true } });
   assert.deepEqual(plain(missing.global.autoApprove), { enabled: false, scope: 'network' });
-  assert.equal(missing.version, 3);
+  assert.equal(missing.version, 4);
+});
+
+test('prompt history settings default OFF in schema v4', () => {
+  const Muse = load();
+  assert.deepEqual(plain(Muse.settings.defaults().global.promptHistory), { enabled: false });
+  const enabled = Muse.settings.normalize({ global: { promptHistory: { enabled: true } } });
+  assert.deepEqual(plain(enabled.global.promptHistory), { enabled: true });
+  const broken = Muse.settings.normalize({ global: { promptHistory: { enabled: 'yes' } } });
+  assert.deepEqual(plain(broken.global.promptHistory), { enabled: false });
+  const missing = Muse.settings.normalize({ global: { enabled: true } });
+  assert.deepEqual(plain(missing.global.promptHistory), { enabled: false });
 });
