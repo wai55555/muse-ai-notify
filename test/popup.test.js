@@ -388,3 +388,17 @@ test('the auto-approve banner is hidden while disabled', async () => {
   await settle();
   assert.equal(ui.doc.getElementById('auto-approve-banner').classList.contains('hidden'), true);
 });
+
+test('prompt history toggle defaults on and writes its own setting', async () => {
+  const ui = loadPopup();
+  await settle();
+  const toggle = ui.doc.getElementById('prompt-history-enabled');
+  assert.equal(toggle.checked, true);
+
+  toggle.checked = false;
+  toggle.dispatchEvent({ type: 'change', target: toggle });
+  await settle();
+  const saved = ui.sent.filter((message) => message.type === 'popup-set-settings').pop();
+  assert.equal(saved.settings.global.promptHistory.enabled, false);
+  assert.equal(ui.doc.getElementById('prompt-history-enabled').checked, false);
+});

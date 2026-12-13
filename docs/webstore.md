@@ -1,7 +1,7 @@
 # Chrome Web Store 公開に向けた検討
 
-対象: `Muse Notify`（v1.1.0、Manifest V3、非公式拡張）
-最終更新: 2026-11-28
+対象: `Muse Notify`（v1.2.0、Manifest V3、非公式拡張）
+最終更新: 2026-12-07
 
 ## 結論（要約）
 
@@ -13,7 +13,8 @@
   「Meta / muse.ai とは無関係」の明記を必須とする（本リポジトリは `Muse Notify (Unofficial)`、
   日本語 UI では `Muse Notify（非公式）`）。
 - **次点のリスクは私的プロトコル依存**。Provider 面・DOM セレクタは予告なく変わり得る。
-  審査では「読み取り専用」「承認操作を行わない」「会話内容を送信しない」を説明し、
+  審査では「観測が中心で、書き込みは自動承認（既定 OFF）とプロンプト履歴（既定 ON・
+  ↑ / ↓ 時の composer テキスト置換のみ・自動送信なし）に限る」「会話内容を送信しない」を説明し、
   検出不能時はバッジ「!」と popup で可視化する設計を提示する。
 - **Phase 0 未実施**であることはストア上は問題にならないが、審査員の環境で検出できないと
   「機能しない」判定になり得る。提出前に実機プローブ（`docs/phase0-probes.md`）を完了し、
@@ -45,7 +46,7 @@
 - [ ] 公開範囲は最初 **Unlisted（限定公開）** で審査を通し、動作確認後に Public へ。
 - [ ] スクリーンショット 3〜5 枚（1280×800）: 設定、承認タブ、診断、サイドバー状態。
 - [ ] 小型プロモ画像 440×280、マーキー 1400×560（任意）。
-- [ ] リリースノート（ストアの「新機能」欄）に v1.1.0 の概要を英語で記載
+- [ ] リリースノート（ストアの「新機能」欄）に v1.2.0 の概要を英語で記載
       （GitHub Release は作らない方針だが、ストア欄は別）。
 
 ## 2. 名称・商標の整理
@@ -63,13 +64,15 @@
 > the page the user already has open and reports reply completion, approval requests, and
 > background-task completion through local sound, desktop notifications, a toolbar badge, and
 > a sidebar marker. An optional, off-by-default automatic-approval mode can submit eligible
-> approval decisions through the page's existing connection.
+> approval decisions through the page's existing connection. Prompt history (on by default,
+in tab memory only) recalls earlier prompts from the same chat when the user presses the
+arrow keys in the composer; it never sends automatically.
 
 ## 4. リスティング文案
 
 ### 英語（short description, ≤132 chars）
 
-> Unofficial muse.ai helper: sound and desktop notifications for replies, approvals, and background tasks, plus sidebar status.
+> Unofficial muse.ai helper: sound and desktop notifications, sidebar status, and opt-in automatic approval (default off).
 
 ### 英語（detailed description）
 
@@ -82,6 +85,12 @@
 >   cleared when the request is resolved.
 > • Background tasks: completion of background work, plus a separate failure channel
 >   (quota, refusal, delivery unconfirmed, type mismatch, system cancellation, stalled).
+> • Automatic approval (opt-in, default OFF): when explicitly enabled, approves eligible
+>   muse.ai approval requests (network only, or all non-payment types) through the page's
+>   existing connection. It never denies, never invents a scope, never clicks the DOM, and
+>   always excludes checkout/payment requests. Every enable requires a risk confirmation.
+>   A run is limited to 60 seconds; remaining approvals continue on the next scan. While it
+>   is on, the toolbar badge is purple and the popup shows an active-mode banner.
 > • Sidebar status: running / waiting-for-approval / done-unread markers on side-chat rows,
 >   drawn with CSS pseudo-elements (the page text is never modified).
 > • Visual channels: toolbar badge, tooltip, and a favicon dot on the tab that owns the event.
@@ -93,13 +102,25 @@
 > Privacy: no data collection and no network requests. Conversation content never leaves the
 > page. Automatic approval is off by default; while enabled it submits only server-offered
 > decisions for eligible requests (payment/checkout excluded). It never changes permissions
-> and never reloads your tabs. It runs only on https://muse.ai/*.
+> and never reloads your tabs. It runs only on https://muse.ai/* chat pages; /s/ share pages
+> are excluded.
+>
+> The extension UI follows the browser language (Japanese or English).
 >
 > This extension is not affiliated with Meta or muse.ai.
 
+### 英語（What's new in 1.1.0）
+
+> • Optional automatic approval for eligible requests, with a risk confirmation and default OFF.
+> • Scope choice: network only, or all non-payment types.
+> • Purple toolbar badge, A marker, and popup banner while automatic approval is on.
+> • A 60-second per-run limit; remaining approvals are deferred to the next scan.
+> • Share pages under /s/ are excluded from monitoring.
+> • Stale running markers and duplicate stalled notifications are fixed.
+
 ### 日本語（short description）
 
-> muse.ai の非公式ヘルパー。返信・承認・背景作業の完了を音とデスクトップ通知で知らせ、サイドバーに状態を表示します。
+> muse.ai の非公式ヘルパー。返信・承認・背景作業を通知し、サイドバーに状態を表示。自動承認は任意・既定OFF。
 
 ### 日本語（detailed description）
 
@@ -111,6 +132,11 @@
 > ・承認リクエスト: 出現時に即時通知し、解消されると通知を消します。
 > ・背景作業: 背景タスクの完了を通知。失敗系（制限到達・生成不可・配信未確定・種別不一致・
 >   システム取消・停滞）は別文面・別音で通知します。
+> ・自動承認（任意・既定 OFF）: 明示的に有効化した場合のみ、対象の承認（ネットワークのみ、
+>   または決済以外の全種別）をページの既存接続で自動承認します。拒否は行わず、サーバが
+>   提示していない scope を作らず、DOM クリックも行いません。決済系は常に対象外です。
+>   有効化のたびにリスク確認を表示します。1回の実行は60秒で区切り、残りは次のスキャンに
+>   繰り越します。有効中はバッジが紫になり、popup にバナーを表示します。
 > ・サイドバー状態: サイドチャット行に稼働中／承認待ち／完了（未読）を CSS で表示します
 >   （ページのテキストは変更しません）。
 > ・視覚通知: バッジ、ツールチップ、帰属タブの favicon。
@@ -119,12 +145,24 @@
 > ・自己診断: 検出 health、再生試行、鳴らなかった理由、確定不能、マスク済み診断コピー。
 >   テレメトリ送信はありません。
 >
-> プライバシー: データ収集・外部通信はありません。会話内容はページ外へ出しません。承認の
-> 決定・権限変更・タブのリロードは行いません。動作対象は https://muse.ai/* のみです。
+> プライバシー: データ収集・外部通信はありません。会話内容はページ外へ出しません。権限変更・
+> タブのリロードは行いません。自動承認は既定で無効で、有効時のみサーバ提示の decision を
+> 送信します。動作対象は https://muse.ai/* のチャットページのみです（/s/ の共有ページは除外）。
+>
+> UI はブラウザの言語に追従します（日本語／英語）。
 >
 > 本拡張は Meta および muse.ai とは無関係です。
 
-### 言語別のストア表示（v1.1.0）
+### 日本語（1.1.0 の更新内容）
+
+> ・対象の承認を自動承認できる任意機能を追加（既定 OFF・リスク確認あり）。
+> ・対象範囲は「ネットワークのみ」または「決済以外の全種別」から選択。
+> ・自動承認の有効中はバッジが紫、件数 0 のときは A、popup にバナーを表示。
+> ・1回の実行は60秒上限。残りの承認は次のスキャンへ繰り越し。
+> ・/s/ の共有ページを監視対象から除外。
+> ・稼働中表示が残る問題と、停滞通知の重複を修正。
+
+### 言語別のストア表示（v1.2.0）
 
 Chrome Web Store の **名前と短い説明** は manifest の `_locales` から、**詳細説明** は
 デベロッパーダッシュボードの言語別設定から表示されます。
@@ -133,7 +171,7 @@ Chrome Web Store の **名前と短い説明** は manifest の `_locales` か�
   `name` / `short_name` / `description` / `action.default_title` /
   `commands.toggle-mute.description` を `__MSG_*__` に変更済み（`default_locale: en`）。
 - これにより Chrome の UI 言語に応じて拡張名と短い説明が切り替わります。
-  **manifest の変更は新しいパッケージのアップロードが必要**です（v1.1.0）。
+  **manifest の変更は新しいパッケージのアップロードが必要**です（v1.2.0）。
 - ストアの **詳細説明を日本語でも出す** には、ダッシュボードで追加します:
   1. Developer Dashboard → 対象アイテム → **Store listing**
   2. 言語セレクタ / **Add language** で **Japanese** を追加
@@ -144,9 +182,9 @@ Chrome Web Store の **名前と短い説明** は manifest の `_locales` か�
   日本語の名前・短い説明・詳細説明が表示されることを確認します。ストアの **Languages**
   にも Japanese が追加されます（manifest の locales 由来）。
 - Chrome Web Store API ではストア掲載文の更新はできないため、この手順は手動です。
-- **v1.1.0 は未提出**（U-A4）。方針は推奨 2: §11 の実機確認と現行版の審査状況を確認後、
-  **Unlisted で提出 → 問題なければ Public**。説明文・プライバシー表記のドラフトは
-  `store/listing-*.md` に更新済みです。
+- **提出は利用者の担当**（U-A4 の方針どおり §11 の実機確認と現行版の審査状況を確認後、
+  **Unlisted で提出 → 問題なければ Public**）。説明文・プライバシー表記のドラフトと
+  審査用コメントは `store/listing-*.md` / `store/reviewer-notes.md` に更新済みです。
 
 ### カテゴリ・言語
 
@@ -160,7 +198,7 @@ Chrome Web Store の **名前と短い説明** は manifest の `_locales` か�
 | Permission | Justification |
 | --- | --- |
 | `storage` | Persist the user's notification settings and a deduplication journal so the same event is not notified twice across restarts. |
-| `scripting` | Inject a self-contained function into the open muse.ai page to read pending approvals and task status. The same function is the only write path, used only by opt-in automatic approval (`egress.approval.decide`). |
+| `scripting` | Inject a self-contained function into the open muse.ai page to read pending approvals and task status. That function's only write path is used only by opt-in automatic approval (`egress.approval.decide`). Prompt history (on by default) separately replaces composer text in the content script only when the user presses ↑ / ↓; it never sends. |
 | `alarms` | Run a periodic (~30 s) rescan so completions are not missed when background timers are throttled. |
 | `notifications` | Show local desktop notifications for completion, approval, and failure events. |
 | `offscreen` | Play notification sounds through a dedicated offscreen document (`AUDIO_PLAYBACK` only). |
@@ -201,8 +239,12 @@ Chrome Web Store の **名前と短い説明** は manifest の `_locales` か�
 ## 8. 審査で質問されやすい点と回答
 
 1. **なぜホスト権限が muse.ai 全体か** — DOM 観測とページ内 Provider の参照に必要。
-   他サイトでは動作しない（content script の matches は `https://muse.ai/*` のみ）。
-2. **自動操作ではないか** — 承認の決定・クリック代行・権限変更は行わない。参照系 RPC のみ。
+   他サイトでは動作しない（content script の matches は `https://muse.ai/*`、共有ページの
+   `/s/` は除外）。
+2. **自動操作ではないか** — 観測が中心。自動承認は任意・既定 OFF で、有効時のみ対象の
+   承認にサーバ提示の decision を送る。プロンプト履歴は既定 ON だが、↑ / ↓ のときだけ
+   composer テキストを置換し、自動送信・保存・送信はしない。拒否・DOM クリック・
+   権限変更は行わない。
 3. **会話内容を送っているのでは** — 送らない。SW/通知/診断へ渡すのは ID・種別・状態・件数・
    ハッシュのみ。診断はマスク済み。
 4. **通知音の権利** — Web Audio による自前合成。第三者の音源ファイルを同梱しない。

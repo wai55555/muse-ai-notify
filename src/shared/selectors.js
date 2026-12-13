@@ -26,6 +26,8 @@
 
     composerRoot: '[data-hatch-composer-root]',
     composerChrome: '[data-hatch-composer-chrome]',
+    composerEditable: 'textarea, [contenteditable="true"], [role="textbox"]',
+    composerAttachment: '[data-testid*="attachment"], [data-hatch-attachment], [data-attachment-id]',
     stopButton: '[data-testid="hatch-composer-stop-button"]',
     progressbar: '[role="progressbar"]',
     ariaBusyAttr: 'aria-busy',

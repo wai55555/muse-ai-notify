@@ -21,6 +21,11 @@ extension does with data.
   are always excluded). The decision is sent through the page's existing authenticated
   connection; it is not sent to the author or to any third-party server. Only the approval id,
   type, decision name, and status are retained in local state.
+- **Prompt history (on by default; can be turned off in the popup).** Prompts you
+  already sent in the current chat can be recalled with the up/down arrow keys in the
+  composer. The history (at most 50 prompts per chat) is kept only in the tab's memory:
+  it is never written to storage, sent to the background worker, or included in
+  diagnostics, and it disappears when the tab reloads.
 - **Network.** The extension makes no network requests except the browser loading the
   extension's own files, and `chrome.scripting` calls into the muse.ai page that is already
   open. It does not open WebSockets or reimplement muse.ai's private protocol.
@@ -39,6 +44,9 @@ extension does with data.
 - 自動承認は既定で無効です。有効化した場合のみ、開いている muse.ai ページの既存接続を使って
   対象の承認（ネットワークのみ、または決済以外の全種別）を決定します。決済系は常に対象外です。
   決定は作者や第三者サーバへ送信されません。保存するのは承認 ID・種別・decision 名・状態のみです。
+- プロンプト履歴（既定で有効。popup で無効化できます）: 入力欄で ↑ / ↓ を押してこの
+  会話で以前送ったプロンプトを呼び戻せます。履歴（会話あたり最大50件）はタブのメモリ内に
+  だけ保持され、保存・送信・診断への混入はなく、再読み込みで消えます。
 - 保存はブラウザ内のみ（`chrome.storage` と IndexedDB）。作者のサーバへ同期しません。
 - 通信は拡張自身のファイル読み込みと、開いている muse.ai ページへの `chrome.scripting`
   呼び出しのみです。独自 WebSocket やプロトコル再実装は行いません。

@@ -46,7 +46,14 @@
       ownTabId: null,
       healthCode: HEALTH_CODE.OK,
       lastSentAt: 0,
-      pendingSend: false
+      pendingSend: false,
+      promptHistoryEnabled: false,
+      promptHistoryEntries: [],
+      promptHistoryIds: {},
+      promptHistoryConversationId: null,
+      promptHistoryBaseline: false,
+      promptNav: null,
+      promptInserting: false
     };
 
     /* ------------------------------------------------------------------ */
@@ -231,8 +238,14 @@
         runtime.runBaseline = null;
         runtime.mediaFirstReadyAt = null;
         runtime.lastTextChangeAt = at;
+        resetPromptHistory(conversationId);
       }
       const messages = messagesSnapshot();
+      syncPromptHistory(messages.items);
+      if (runtime.promptNav) {
+        const composerRoot = dom.queryOne(doc, sel.composerRoot) || dom.queryOne(doc, sel.composerChrome);
+        if (hasComposerAttachments(composerRoot)) exitPromptNav();
+      }
       const stopActive = activeStops();
       const busy = dom.composerBusy(doc, sel);
       const approvalItems = approvalCards();
@@ -669,6 +682,493 @@
       sendSnapshot('user-stop', true);
     }
 
+
+    /* Prompt history (v1.2): per-conversation, in-memory only. Entry text
+       never leaves this content script (no SW/storage/diagnostics). */
+
+    function promptHistoryLimits() {
+      const ph = (cfg && cfg.promptHistory) || {};
+      return {
+        maxEntries: typeof ph.maxEntries === 'number' && ph.maxEntries > 0 ? ph.maxEntries : 50,
+        maxChars: typeof ph.maxChars === 'number' && ph.maxChars > 0 ? ph.maxChars : 1000000
+      };
+    }
+
+    function resetPromptHistory(conversationId) {
+      runtime.promptHistoryEntries = [];
+      runtime.promptHistoryIds = {};
+      runtime.promptHistoryConversationId = conversationId || null;
+      runtime.promptNav = null;
+      runtime.promptInserting = false;
+    }
+
+    function exitPromptNav() {
+      runtime.promptNav = null;
+    }
+
+    function setPromptHistoryEnabled(enabled) {
+      const next = enabled === true;
+      const was = runtime.promptHistoryEnabled === true;
+      runtime.promptHistoryEnabled = next;
+      if (!next) {
+        exitPromptNav();
+        runtime.promptHistoryEntries = [];
+        runtime.promptHistoryIds = {};
+        runtime.promptHistoryBaseline = true;
+        try {
+          const items = dom.collectMessages(doc, sel).items || [];
+          items.forEach((item, index) => {
+            if (item && item.role === 'user') {
+              runtime.promptHistoryIds[String(item.id || ('idx-' + index))] = true;
+            }
+          });
+          prunePromptHistoryIds();
+        } catch (err) { /* ignore */ }
+        return;
+      }
+      if (!was) {
+        runtime.conversationId = currentConversationId() || runtime.conversationId;
+        if (runtime.promptHistoryConversationId !== runtime.conversationId) {
+          resetPromptHistory(runtime.conversationId);
+        }
+        try {
+          const currentItems = dom.collectMessages(doc, sel).items || [];
+          if (runtime.promptHistoryBaseline) {
+            // Re-enable after a disable: everything already on screen counts
+            // as the baseline, including prompts sent while it was off.
+            currentItems.forEach((item, index) => {
+              if (item && item.role === 'user') {
+                runtime.promptHistoryIds[String(item.id || ('idx-' + index))] = true;
+              }
+            });
+          }
+          runtime.promptHistoryBaseline = false;
+          syncPromptHistory(currentItems);
+        } catch (err) { /* ignore */ }
+      }
+    }
+
+    function prunePromptHistoryIds() {
+      const ph = (cfg && cfg.promptHistory) || {};
+      const maxIds = typeof ph.maxIds === 'number' && ph.maxIds > 0 ? ph.maxIds : 500;
+      const keys = Object.keys(runtime.promptHistoryIds);
+      if (keys.length <= maxIds) return;
+      const entryIds = {};
+      for (const entry of runtime.promptHistoryEntries) entryIds[entry.id] = true;
+      let excess = keys.length - maxIds;
+      for (const key of keys) {
+        if (excess <= 0) break;
+        if (entryIds[key]) continue;
+        delete runtime.promptHistoryIds[key];
+        excess -= 1;
+      }
+    }
+
+    function cleanPromptHistoryText(text) {
+      // User bubbles carry a speaker label such as "自分:" / "You:" before the
+      // body. Drop exactly one leading label so recalls start with the prompt.
+      return String(text || '')
+        .replace(/^(?:自分|You|Me)\s*[:：]\s*/, '')
+        .replace(/^(?:自分|You|Me)\s*\n\s*/, '')
+        .trim();
+    }
+
+    function prunePromptHistory() {
+      const limits = promptHistoryLimits();
+      const entries = runtime.promptHistoryEntries;
+      for (let i = entries.length - 1; i > 0; i -= 1) {
+        if (entries[i].text === entries[i - 1].text) entries.splice(i, 1);
+      }
+      while (entries.length > limits.maxEntries) entries.shift();
+      let total = 0;
+      for (const entry of entries) total += entry.text.length;
+      while (total > limits.maxChars && entries.length > 0) {
+        total -= entries.shift().text.length;
+      }
+      prunePromptHistoryIds();
+    }
+
+    function syncPromptHistory(items) {
+      if (!runtime.promptHistoryEnabled || !Array.isArray(items)) return;
+      if (runtime.promptHistoryConversationId !== runtime.conversationId) {
+        resetPromptHistory(runtime.conversationId);
+      }
+      const entries = runtime.promptHistoryEntries;
+      const findEntry = (id) => entries.find((entry) => entry.id === id) || null;
+      let added = false;
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        if (!item || item.role !== 'user') continue;
+        const id = String(item.id || ('idx-' + i));
+        if (runtime.promptHistoryIds[id]) continue;
+        runtime.promptHistoryIds[id] = true;
+        const text = cleanPromptHistoryText(item.text);
+        if (!text) continue;
+        let insertAt = entries.length;
+        let previous = null;
+        for (let j = i - 1; j >= 0; j -= 1) {
+          previous = findEntry(String(items[j].id || ('idx-' + j)));
+          if (previous) break;
+        }
+        if (previous) {
+          insertAt = entries.indexOf(previous) + 1;
+        } else {
+          for (let j = i + 1; j < items.length; j += 1) {
+            const next = findEntry(String(items[j].id || ('idx-' + j)));
+            if (next) { insertAt = entries.indexOf(next); break; }
+          }
+        }
+        const before = entries[insertAt - 1] || null;
+        const after = entries[insertAt] || null;
+        if ((before && before.text === text) || (after && after.text === text)) continue;
+        entries.splice(insertAt, 0, { id, text });
+        added = true;
+      }
+      if (added) {
+        prunePromptHistory();
+        if (runtime.promptNav && runtime.promptNav.id) {
+          const idx = entries.findIndex((entry) => entry.id === runtime.promptNav.id);
+          if (idx >= 0) runtime.promptNav.index = idx;
+        }
+      }
+    }
+
+    function isDescendantOf(node, ancestor) {
+      let current = node;
+      while (current) {
+        if (current === ancestor) return true;
+        current = current.parentElement || null;
+      }
+      return false;
+    }
+
+    function composerRootOf(el) {
+      let current = el;
+      while (current && current.nodeType === 1) {
+        try {
+          if (current.matches && (current.matches(sel.composerRoot) || current.matches(sel.composerChrome))) return current;
+        } catch (err) { /* fall through */ }
+        current = current.parentElement || null;
+      }
+      return null;
+    }
+
+    function isEditableElement(el) {
+      if (!el || el.nodeType !== 1) return false;
+      const tag = el.tagName || '';
+      if (tag === 'TEXTAREA') return true;
+      if (tag === 'INPUT') {
+        const type = String(dom.attr(el, 'type') || 'text').toLowerCase();
+        return type === 'text' || type === 'search';
+      }
+      if (el.isContentEditable === true) return true;
+      const editable = dom.attr(el, 'contenteditable');
+      if (editable === 'true' || editable === '') return true;
+      return dom.attr(el, 'role') === 'textbox';
+    }
+
+    function findComposerEditable(target) {
+      let el = target;
+      if (el && el.nodeType === 3) el = el.parentElement;
+      if (!el || el.nodeType !== 1) return null;
+      let candidate = null;
+      if (isEditableElement(el)) {
+        candidate = el;
+      } else if (typeof el.closest === 'function') {
+        try { candidate = el.closest(sel.composerEditable); } catch (err) { candidate = null; }
+      }
+      if (!candidate) {
+        let current = el;
+        while (current && current.nodeType === 1) {
+          if (isEditableElement(current)) { candidate = current; break; }
+          current = current.parentElement || null;
+        }
+      }
+      if (!candidate) return null;
+      const root = composerRootOf(candidate);
+      if (!root || !isDescendantOf(candidate, root)) return null;
+      return { editable: candidate, root };
+    }
+
+    function readEditableText(el) {
+      if (!el) return '';
+      const tag = el.tagName || '';
+      if (tag === 'TEXTAREA' || tag === 'INPUT') {
+        return String(el.value == null ? '' : el.value).replace(/\r\n?/g, '\n');
+      }
+      const raw = typeof el.innerText === 'string' ? el.innerText
+        : (typeof el.textContent === 'string' ? el.textContent : '');
+      return String(raw).replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ');
+    }
+
+    function normalizeEditableText(text) {
+      return String(text || '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').replace(/\n+$/g, '');
+    }
+
+    function hasComposerAttachments(root) {
+      if (!root) return false;
+      if (dom.queryAll(root, sel.composerAttachment).length > 0) return true;
+      return dom.queryAll(root, 'input[type="file"]')
+        .some((el) => el.files && el.files.length > 0);
+    }
+
+    function selectAllEditable(el) {
+      try { if (typeof el.focus === 'function') el.focus(); } catch (err) { /* ignore */ }
+      const tag = el.tagName || '';
+      if (tag === 'TEXTAREA' || tag === 'INPUT') {
+        const len = String(el.value == null ? '' : el.value).length;
+        try {
+          if (typeof el.setSelectionRange === 'function') el.setSelectionRange(0, len);
+          else { el.selectionStart = 0; el.selectionEnd = len; }
+        } catch (err) { /* ignore */ }
+        return;
+      }
+      try {
+        const selection = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
+        const range = doc && typeof doc.createRange === 'function' ? doc.createRange() : null;
+        if (selection && range) {
+          range.selectNodeContents(el);
+          if (typeof selection.removeAllRanges === 'function') selection.removeAllRanges();
+          if (typeof selection.addRange === 'function') selection.addRange(range);
+        }
+      } catch (err) { /* ignore */ }
+    }
+
+    function dispatchPromptInput(el, text) {
+      try {
+        let evt = null;
+        if (win && typeof win.InputEvent === 'function') {
+          evt = new win.InputEvent('input', { bubbles: true, inputType: 'insertReplacementText', data: text });
+        } else if (doc && typeof doc.createEvent === 'function') {
+          evt = doc.createEvent('Event');
+          if (evt && typeof evt.initEvent === 'function') evt.initEvent('input', true, false);
+        }
+        if (evt && typeof el.dispatchEvent === 'function') el.dispatchEvent(evt);
+      } catch (err) { /* ignore */ }
+    }
+
+    function placeCaretAtEnd(el, text) {
+      const tag = el.tagName || '';
+      try {
+        if (tag === 'TEXTAREA' || tag === 'INPUT') {
+          const len = String(el.value == null ? text.length : el.value).length;
+          el.selectionStart = len;
+          el.selectionEnd = len;
+          return;
+        }
+        const selection = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
+        const range = doc && typeof doc.createRange === 'function' ? doc.createRange() : null;
+        if (selection && range) {
+          range.selectNodeContents(el);
+          range.collapse(false);
+          if (typeof selection.removeAllRanges === 'function') selection.removeAllRanges();
+          if (typeof selection.addRange === 'function') selection.addRange(range);
+        } else if (typeof el.selectionStart === 'number') {
+          el.selectionStart = text.length;
+          el.selectionEnd = text.length;
+        }
+      } catch (err) { /* ignore */ }
+    }
+
+    function rawSetEditableText(el, text) {
+      selectAllEditable(el);
+      const tag = el.tagName || '';
+      let inserted = false;
+      if (doc && typeof doc.execCommand === 'function') {
+        try { inserted = !!doc.execCommand('insertText', false, text); } catch (err) { inserted = false; }
+        if (inserted && normalizeEditableText(readEditableText(el)) === normalizeEditableText(text)) {
+          return true;
+        }
+        if (inserted) return false;
+        return false;
+      }
+      // Only reached where execCommand does not exist (test doubles).
+      if (tag === 'TEXTAREA' || tag === 'INPUT') el.value = text;
+      else el.textContent = text;
+      dispatchPromptInput(el, text);
+      return normalizeEditableText(readEditableText(el)) === normalizeEditableText(text);
+    }
+
+    function setEditableText(el, text) {
+      const previous = readEditableText(el);
+      let ok = false;
+      runtime.promptInserting = true;
+      try {
+        ok = rawSetEditableText(el, text);
+        if (ok) placeCaretAtEnd(el, text);
+      } catch (err) {
+        ok = false;
+      } finally {
+        runtime.promptInserting = false;
+      }
+      if (!ok) {
+        runtime.promptInserting = true;
+        try { rawSetEditableText(el, previous); } catch (err) { /* ignore */ }
+        finally { runtime.promptInserting = false; }
+      }
+      return ok;
+    }
+
+    function textBeforeCaret(el, range) {
+      let out = '';
+      let done = false;
+      const blockTags = ['DIV', 'P', 'LI', 'TR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'PRE'];
+      const visit = (node) => {
+        if (done || !node) return;
+        if (node.nodeType === 3) {
+          if (node === range.startContainer) {
+            out += String(node.nodeValue || '').slice(0, range.startOffset || 0);
+            done = true;
+          } else {
+            out += String(node.nodeValue || '');
+          }
+          return;
+        }
+        if (node.nodeType !== 1) return;
+        if ((node.tagName || '') === 'BR') {
+          out += '\n';
+          if (node === range.startContainer) done = true;
+          return;
+        }
+        const isBlock = blockTags.indexOf(node.tagName || '') !== -1;
+        if (node !== el && isBlock && out && out.charAt(out.length - 1) !== '\n') out += '\n';
+        const children = node.childNodes || node.children || [];
+        if (node === range.startContainer) {
+          const upto = typeof range.startOffset === 'number' ? range.startOffset : children.length;
+          for (let i = 0; i < upto && i < children.length; i += 1) visit(children[i]);
+          done = true;
+          return;
+        }
+        for (let i = 0; i < children.length; i += 1) visit(children[i]);
+        if (node !== el && isBlock && !done) out += '\n';
+      };
+      visit(el);
+      return out;
+    }
+
+    function isFirstLine(el) {
+      const text = readEditableText(el);
+      if (!text) return true;
+      const tag = el.tagName || '';
+      if (tag === 'TEXTAREA' || tag === 'INPUT' || typeof el.selectionStart === 'number') {
+        const start = typeof el.selectionStart === 'number' ? el.selectionStart : text.length;
+        return text.slice(0, start).indexOf('\n') === -1;
+      }
+      try {
+        const selection = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
+        if (selection && selection.rangeCount > 0) {
+          const range = selection.getRangeAt(0);
+          if (range && isDescendantOf(range.startContainer, el)) {
+            return textBeforeCaret(el, range).indexOf('\n') === -1;
+          }
+        }
+      } catch (err) { /* ignore */ }
+      return false;
+    }
+
+    function preventPromptEvent(event) {
+      try {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+      } catch (err) { /* ignore */ }
+    }
+
+    function onPromptHistoryKeyDown(event) {
+      const navKeys = ['Home', 'End', 'PageUp', 'PageDown'];
+      if (!event || typeof event.key !== 'string') return false;
+      const key = event.key;
+      if (key !== 'ArrowUp' && key !== 'ArrowDown' && key !== 'Escape' && navKeys.indexOf(key) === -1) return false;
+      if (!runtime.promptHistoryEnabled) return false;
+      if (event.isComposing || event.keyCode === 229) return false;
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false;
+      const found = findComposerEditable(event.target);
+      if (!found) return false;
+      const editable = found.editable;
+      const currentConv = currentConversationId();
+      if (runtime.promptHistoryConversationId !== currentConv) {
+        if (currentConv) resetPromptHistory(currentConv);
+        else exitPromptNav();
+        return false;
+      }
+      if (navKeys.indexOf(key) !== -1) {
+        if (runtime.promptNav) exitPromptNav();
+        return false;
+      }
+      if (key === 'Escape') {
+        if (!runtime.promptNav) return false;
+        const draft = runtime.promptNav.draft;
+        const ok = setEditableText(editable, draft);
+        exitPromptNav();
+        if (ok) preventPromptEvent(event);
+        return ok;
+      }
+      if (key === 'ArrowDown' && !runtime.promptNav) return false;
+      if (runtime.promptNav) {
+        const entries = runtime.promptHistoryEntries;
+        if (entries.length === 0) { exitPromptNav(); return false; }
+        let index = entries.findIndex((entry) => entry.id === runtime.promptNav.id);
+        if (index < 0) index = Math.max(0, Math.min(runtime.promptNav.index || 0, entries.length - 1));
+        if (key === 'ArrowUp') {
+          if (index <= 0) return false;
+          index -= 1;
+          const ok = setEditableText(editable, entries[index].text);
+          if (!ok) { exitPromptNav(); return false; }
+          runtime.promptNav.index = index;
+          runtime.promptNav.id = entries[index].id;
+          preventPromptEvent(event);
+          return true;
+        }
+        if (index < entries.length - 1) {
+          index += 1;
+          const ok = setEditableText(editable, entries[index].text);
+          if (!ok) { exitPromptNav(); return false; }
+          runtime.promptNav.index = index;
+          runtime.promptNav.id = entries[index].id;
+          preventPromptEvent(event);
+          return true;
+        }
+        const draft = runtime.promptNav.draft;
+        const ok = setEditableText(editable, draft);
+        exitPromptNav();
+        if (ok) preventPromptEvent(event);
+        return ok;
+      }
+      // Entering history is via ArrowUp only, from the first line.
+      if (key !== 'ArrowUp') return false;
+      const entries = runtime.promptHistoryEntries;
+      if (entries.length === 0) return false;
+      if (hasComposerAttachments(found.root)) return false;
+      if (!isFirstLine(editable)) return false;
+      const draft = readEditableText(editable);
+      const target = entries[entries.length - 1];
+      const ok = setEditableText(editable, target.text);
+      if (!ok) return false;
+      runtime.promptNav = { index: entries.length - 1, id: target.id, draft };
+      preventPromptEvent(event);
+      return true;
+    }
+
+    function onPromptHistoryInput(event) {
+      if (runtime.promptInserting || !runtime.promptNav) return;
+      if (findComposerEditable(event && event.target)) exitPromptNav();
+    }
+
+    function onPromptHistoryFocusOut(event) {
+      if (!runtime.promptNav) return;
+      const related = event && event.relatedTarget;
+      if (related && findComposerEditable(related)) return;
+      exitPromptNav();
+    }
+
+    function onPromptHistoryClick(event) {
+      if (!runtime.promptNav) return;
+      if (findComposerEditable(event && event.target)) exitPromptNav();
+    }
+
+    function onCompositionStart() {
+      if (runtime.promptNav) exitPromptNav();
+    }
+
     function bindWindowListeners() {
       if (!win || typeof win.addEventListener !== 'function') return;
       win.addEventListener('message', (event) => {
@@ -689,7 +1189,11 @@
           }
         });
         doc.addEventListener('focus', () => clearVisualOnVisible(), true);
-        doc.addEventListener('keydown', () => {  }, true);
+        doc.addEventListener('keydown', onPromptHistoryKeyDown, true);
+        doc.addEventListener('input', onPromptHistoryInput, true);
+        doc.addEventListener('click', onPromptHistoryClick, true);
+        doc.addEventListener('focusout', onPromptHistoryFocusOut, true);
+        doc.addEventListener('compositionstart', onCompositionStart, true);
       }
       win.addEventListener('focus', () => clearVisualOnVisible());
     }
@@ -733,9 +1237,29 @@
       runtime.lastTextChangeAt = now();
       bindWindowListeners();
       setupObservers();
-      storageGet(Muse.constants.STORAGE_KEY.THREAD_NAMES).then((values) => {
+      if (chromeApi && chromeApi.storage && chromeApi.storage.onChanged
+        && typeof chromeApi.storage.onChanged.addListener === 'function') {
+        try {
+          chromeApi.storage.onChanged.addListener((changes, areaName) => {
+            const key = Muse.constants.STORAGE_KEY.SETTINGS;
+            if (areaName === 'local' && changes && changes[key]) {
+              try {
+                const normalized = Muse.settings.normalize(changes[key].newValue);
+                setPromptHistoryEnabled(!!(normalized.global.promptHistory
+                  && normalized.global.promptHistory.enabled));
+              } catch (err) { /* ignore */ }
+            }
+          });
+        } catch (err) { /* ignore */ }
+      }
+      storageGet([Muse.constants.STORAGE_KEY.THREAD_NAMES, Muse.constants.STORAGE_KEY.SETTINGS]).then((values) => {
         const map = values && values[Muse.constants.STORAGE_KEY.THREAD_NAMES];
         if (map && typeof map === 'object') runtime.learnedNames = Object.assign({}, map);
+        try {
+          const normalized = Muse.settings.normalize(values && values[Muse.constants.STORAGE_KEY.SETTINGS]);
+          setPromptHistoryEnabled(!!(normalized.global.promptHistory
+            && normalized.global.promptHistory.enabled));
+        } catch (err) { /* ignore */ }
         const data = snapshot();
         sendSnapshot('start', true);
         learnThreadNames();
@@ -760,6 +1284,9 @@
       approvalCards,
       onRuntimeMessage,
       onUserStopClick,
+      onPromptHistoryKeyDown,
+      onPromptHistoryInput,
+      setPromptHistoryEnabled,
       onPushWake,
       ensurePolling,
       stopPolling,

@@ -19,6 +19,7 @@ class FakeNode {
     this.ownerDocument = ownerDocument || null;
     this.attributes = new Map();
     this.children = [];
+    this._allNodes = [];
     this.parentElement = null;
     this._text = '';
     this.hidden = false;
@@ -48,14 +49,16 @@ class FakeNode {
   set value(next) { this.setAttribute('value', next); }
   set className(value) { this.setAttribute('class', value); }
   get firstChild() { return this.children.length > 0 ? this.children[0] : null; }
+  get childNodes() { return (this._allNodes || this.children).slice(); }
   get textContent() {
     if (this.nodeType === 3) return this._text;
     let out = this._text;
-    for (const child of this.children) out += child.textContent;
+    for (const child of (this._allNodes || this.children)) out += child.textContent;
     return out;
   }
   set textContent(value) {
     this.children = [];
+    this._allNodes = [];
     this._text = String(value == null ? '' : value);
   }
   get nodeValue() { return this._text; }
@@ -79,11 +82,28 @@ class FakeNode {
   appendChild(child) {
     child.parentElement = this;
     this.children.push(child);
+    this._allNodes.push(child);
+    return child;
+  }
+  insertBefore(child, reference) {
+    child.parentElement = this;
+    const at = reference ? this._allNodes.indexOf(reference) : -1;
+    if (at === -1) {
+      this.children.push(child);
+      this._allNodes.push(child);
+    } else {
+      this._allNodes.splice(at, 0, child);
+      const elementAt = this.children.indexOf(reference);
+      if (elementAt === -1) this.children.push(child);
+      else this.children.splice(elementAt, 0, child);
+    }
     return child;
   }
   removeChild(child) {
     const index = this.children.indexOf(child);
     if (index >= 0) this.children.splice(index, 1);
+    const allIndex = this._allNodes ? this._allNodes.indexOf(child) : -1;
+    if (allIndex >= 0) this._allNodes.splice(allIndex, 1);
     child.parentElement = null;
     return child;
   }

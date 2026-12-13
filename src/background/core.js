@@ -2004,7 +2004,8 @@
           capabilities: [
             'reinject-content-script',
             'threshold-default-zero',
-            'failure-code-reset'
+            'failure-code-reset',
+            'prompt-history'
           ]
         },
         generatedAt: new Date(now()).toISOString(),

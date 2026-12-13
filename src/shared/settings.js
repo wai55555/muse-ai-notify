@@ -5,7 +5,7 @@
   const Muse = globalScope.Muse;
   const { KIND, CONFIG_KINDS } = Muse.constants;
 
-  const SETTINGS_VERSION = 3;
+  const SETTINGS_VERSION = 4;
 
   function typeDefaults(kind) {
     const base = {
@@ -55,7 +55,8 @@
         onboardedAt: null,
         mute: { all: false, until: null },
         theme: 'auto',
-        autoApprove: { enabled: false, scope: 'network' }
+        autoApprove: { enabled: false, scope: 'network' },
+        promptHistory: { enabled: true }
       },
       types
     };
@@ -152,6 +153,11 @@
     merged.global.autoApprove = {
       enabled: asBool(auto.enabled, false),
       scope: asString(auto.scope, 'network', ['network', 'all'])
+    };
+    // Prompt history (v1.2): default ON; text stays in the content script only.
+    const promptHistory = isPlainObject(merged.global.promptHistory) ? merged.global.promptHistory : {};
+    merged.global.promptHistory = {
+      enabled: asBool(promptHistory.enabled, true)
     };
 
     // types
