@@ -876,6 +876,7 @@ test('includes build identification (version and capabilities) in diagnostics', 
   assert.equal(diagnostics.build.settingsSchema, 5);
   assert.ok(diagnostics.build.capabilities.indexOf('reinject-content-script') !== -1);
   assert.ok(diagnostics.build.capabilities.indexOf('threshold-default-zero') !== -1);
+  assert.ok(diagnostics.build.capabilities.indexOf('list-continuation') !== -1);
   assert.ok(diagnostics.reinject, 'includes reinjection state (build identifier)');
 });
 

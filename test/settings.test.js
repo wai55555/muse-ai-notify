@@ -173,6 +173,17 @@ test('auto-approve settings default OFF and normalize invalid scopes to network 
   const missing = Muse.settings.normalize({ global: { enabled: true } });
   assert.deepEqual(plain(missing.global.autoApprove), { enabled: false, scope: 'network' });
   assert.equal(missing.version, 5);
+
+  const wrongType = Muse.settings.normalize({ global: { listContinuation: { enabled: 'false' } } });
+  assert.deepEqual(plain(wrongType.global.listContinuation), { enabled: true }, 'a non-boolean falls back to the default ON');
+
+  const migrated = Muse.settings.normalize({
+    version: 4,
+    global: { promptHistory: { enabled: false } }
+  });
+  assert.equal(migrated.version, 5);
+  assert.deepEqual(plain(migrated.global.promptHistory), { enabled: false }, 'existing values are preserved');
+  assert.deepEqual(plain(migrated.global.listContinuation), { enabled: true }, 'a missing field gets the default ON');
 });
 
 test('prompt history settings default ON in schema v4', () => {
@@ -196,4 +207,15 @@ test('list continuation settings default ON in schema v5', () => {
   const missing = Muse.settings.normalize({ global: { enabled: true } });
   assert.deepEqual(plain(missing.global.listContinuation), { enabled: true });
   assert.equal(missing.version, 5);
+
+  const wrongType = Muse.settings.normalize({ global: { listContinuation: { enabled: 'false' } } });
+  assert.deepEqual(plain(wrongType.global.listContinuation), { enabled: true }, 'a non-boolean falls back to the default ON');
+
+  const migrated = Muse.settings.normalize({
+    version: 4,
+    global: { promptHistory: { enabled: false } }
+  });
+  assert.equal(migrated.version, 5);
+  assert.deepEqual(plain(migrated.global.promptHistory), { enabled: false }, 'existing values are preserved');
+  assert.deepEqual(plain(migrated.global.listContinuation), { enabled: true }, 'a missing field gets the default ON');
 });

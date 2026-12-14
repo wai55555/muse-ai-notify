@@ -1202,8 +1202,8 @@
         const children = node.childNodes || node.children || [];
         if (node === range.startContainer) {
           const from = typeof range.startOffset === 'number' ? range.startOffset : 0;
-          for (let i = from; i < children.length; i += 1) visit(children[i]);
           started = true;
+          for (let i = from; i < children.length; i += 1) visit(children[i]);
           return;
         }
         for (let i = 0; i < children.length; i += 1) visit(children[i]);
@@ -1218,7 +1218,7 @@
       if (tag === 'TEXTAREA' || tag === 'INPUT') {
         if (typeof el.selectionStart !== 'number' || typeof el.selectionEnd !== 'number') return null;
         if (el.selectionStart !== el.selectionEnd) return null;
-        const text = readEditableText(el);
+        const text = readEditableText(el).replace(/\u00a0/g, ' ');
         if (el.selectionStart < 0 || el.selectionStart > text.length) return null;
         return { text, caret: el.selectionStart };
       }
@@ -1239,7 +1239,45 @@
       }
     }
 
+    function snapshotSelection(el) {
+      try {
+        const tag = el.tagName || '';
+        if (tag === 'TEXTAREA' || tag === 'INPUT') {
+          return { kind: 'field', start: el.selectionStart, end: el.selectionEnd };
+        }
+        const selection = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
+        if (!selection || !selection.rangeCount) return null;
+        const range = selection.getRangeAt(0);
+        if (!range) return null;
+        return {
+          kind: 'range',
+          range: typeof range.cloneRange === 'function' ? range.cloneRange() : range
+        };
+      } catch (err) {
+        return null;
+      }
+    }
+
+    function restoreSelection(el, saved) {
+      if (!saved) return;
+      try {
+        if (saved.kind === 'field') {
+          if (typeof el.setSelectionRange === 'function') el.setSelectionRange(saved.start, saved.end);
+          else { el.selectionStart = saved.start; el.selectionEnd = saved.end; }
+          return;
+        }
+        const selection = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
+        if (selection && typeof selection.removeAllRanges === 'function'
+          && typeof selection.addRange === 'function') {
+          selection.removeAllRanges();
+          selection.addRange(saved.range);
+        }
+      } catch (err) { /* ignore */ }
+    }
+
     function execInsertAtCaret(el, insertText) {
+      if (!doc || typeof doc.execCommand !== 'function') return false;
+      const saved = snapshotSelection(el);
       try {
         const tag = el.tagName || '';
         if (tag === 'TEXTAREA' || tag === 'INPUT') {
@@ -1258,14 +1296,18 @@
             selection.addRange(cloned);
           }
         }
-        if (!doc || typeof doc.execCommand !== 'function') return false;
-        return !!doc.execCommand('insertText', false, insertText);
+        const ok = !!doc.execCommand('insertText', false, insertText);
+        if (!ok) restoreSelection(el, saved);
+        return ok;
       } catch (err) {
+        restoreSelection(el, saved);
         return false;
       }
     }
 
     function execDeleteBefore(el, caret, count) {
+      if (!doc || typeof doc.execCommand !== 'function') return false;
+      const saved = snapshotSelection(el);
       try {
         const tag = el.tagName || '';
         if (tag === 'TEXTAREA' || tag === 'INPUT') {
@@ -1273,14 +1315,27 @@
             if (typeof el.setSelectionRange === 'function') el.setSelectionRange(caret - count, caret);
             else { el.selectionStart = caret - count; el.selectionEnd = caret; }
           } catch (err) { /* ignore */ }
+          if (el.selectionStart !== caret - count || el.selectionEnd !== caret) {
+            restoreSelection(el, saved);
+            return false;
+          }
         } else {
           const selection = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
           if (!selection || typeof selection.modify !== 'function') return false;
           for (let i = 0; i < count; i += 1) selection.modify('extend', 'backward', 'character');
+          const extended = selection.rangeCount ? selection.getRangeAt(0) : null;
+          const selectedLength = extended && typeof extended.toString === 'function'
+            ? extended.toString().length : -1;
+          if (selectedLength !== count) {
+            restoreSelection(el, saved);
+            return false;
+          }
         }
-        if (!doc || typeof doc.execCommand !== 'function') return false;
-        return !!doc.execCommand('delete');
+        const ok = !!doc.execCommand('delete');
+        if (!ok) restoreSelection(el, saved);
+        return ok;
       } catch (err) {
+        restoreSelection(el, saved);
         return false;
       }
     }

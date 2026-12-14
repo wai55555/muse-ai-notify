@@ -1,7 +1,7 @@
 # Muse Notify リスト継続機能 仕様書（v1.3 追加機能）
 
 - 作成：2026-12-14
-- 状態：叩き台 v0.1（§1 の決定事項は本書で確定扱いとし、変更する場合は §1 を直してから実装する。§9 の Phase 0 確認項目を潰してから実装する）
+- 状態：実装済み（v1.3.0）。§1 は確定、§9 の一部と §10 の実機確認は未確認（`docs/manual-tests.md` K-0b・K-1〜K-9）
 - 対象：公開済み Chrome 拡張「Muse Notify (Unofficial)」（現行 v1.2.0）
 - 前提仕様：v1 仕様書 `doc/muse-ai-notify-v1-spec.md`、自動承認追加仕様 `doc/muse-notify-auto-approve-v1.1-spec.md`、プロンプト履歴追加仕様 `doc/muse-notify-prompt-history-v1.2-spec.md`。本書は追加仕様であり、§2 の改訂一覧に列挙した範囲でのみ本書が優先する
 
