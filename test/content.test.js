@@ -819,3 +819,160 @@ test('the disable baseline survives a conversation switch while off', () => {
   ctx.runtime.snapshot();
   assert.deepEqual(historyTexts(ctx), ['after on']);
 });
+
+/* List continuation (v1.3): Shift+Enter inserts the next list marker. */
+
+function addTextarea(doc, value) {
+  const composer = doc.querySelector('[data-hatch-composer-root]');
+  const area = h('textarea', {});
+  area.value = value;
+  area.selectionStart = value.length;
+  area.selectionEnd = value.length;
+  composer.appendChild(area);
+  return area;
+}
+
+function stubTextareaExec(doc, area) {
+  doc.execCommand = (command, ui, value) => {
+    if (command === 'insertText') {
+      const start = area.selectionStart;
+      const end = area.selectionEnd;
+      area.value = area.value.slice(0, start) + value + area.value.slice(end);
+      area.selectionStart = area.selectionEnd = start + value.length;
+      return true;
+    }
+    if (command === 'delete') {
+      const start = area.selectionStart;
+      const end = area.selectionEnd;
+      area.value = area.value.slice(0, start) + area.value.slice(end);
+      area.selectionStart = area.selectionEnd = start;
+      return true;
+    }
+    return false;
+  };
+}
+
+function shiftEnter(target, extra) {
+  return keyEvent('Enter', target, Object.assign({ shiftKey: true }, extra || {}));
+}
+
+test('list continuation inserts the next marker in a textarea and consumes the event', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false,
+    'disabled by default in the runtime until settings are known');
+
+  ctx.runtime.setListContinuationEnabled(true);
+  const event = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(area.value, '- item\n- ');
+});
+
+test('list continuation guards pass the key through untouched', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area, { isComposing: true })), false);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area, { ctrlKey: true })), false);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(keyEvent('Enter', area)), false, 'plain Enter is untouched');
+
+  area.selectionStart = 0;
+  area.selectionEnd = 2;
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false, 'a range selection passes through');
+  area.selectionStart = area.value.length;
+  area.selectionEnd = area.value.length;
+
+  const input = h('input', { type: 'text' });
+  input.value = '- item';
+  input.selectionStart = input.selectionEnd = 6;
+  doc.querySelector('[data-hatch-composer-root]').appendChild(input);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(input)), false, 'single-line input is excluded');
+
+  const outside = h('div', { contenteditable: 'true' }, ['- item']);
+  doc.body.appendChild(outside);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(outside)), false, 'outside the composer passes through');
+  assert.equal(area.value, '- item');
+});
+
+test('list continuation exit deletes an empty item and failure passes through', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+
+  area.value = '- ';
+  area.selectionStart = area.selectionEnd = 2;
+  const exitEvent = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(exitEvent), true);
+  assert.equal(area.value, '');
+  assert.equal(exitEvent.defaultPrevented, true);
+
+  area.value = '- item';
+  area.selectionStart = area.selectionEnd = 6;
+  doc.execCommand = () => false;
+  const failed = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(failed), false);
+  assert.equal(failed.defaultPrevented, false, 'a failed insert does not consume the event');
+  assert.equal(area.value, '- item');
+});
+
+test('list continuation uses the contenteditable selection path', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const composer = doc.querySelector('[data-hatch-composer-root]');
+  const editable = h('div', { contenteditable: 'true' }, ['- item']);
+  composer.appendChild(editable);
+  const textNode = editable.childNodes[0];
+  const caretRange = {
+    startContainer: textNode,
+    startOffset: 6,
+    collapsed: true,
+    cloneRange() { return this; }
+  };
+  let extendStart = 6;
+  ctx.fakeWindow.getSelection = () => ({
+    rangeCount: 1,
+    isCollapsed: extendStart === caretRange.startOffset,
+    getRangeAt: () => caretRange,
+    removeAllRanges() {},
+    addRange() {},
+    modify(direction, alter, granularity) {
+      if (direction === 'extend' && alter === 'backward' && granularity === 'character') extendStart -= 1;
+    }
+  });
+  doc.execCommand = (command, ui, value) => {
+    if (command === 'insertText') {
+      const at = caretRange.startOffset;
+      textNode.nodeValue = textNode.nodeValue.slice(0, at) + value + textNode.nodeValue.slice(at);
+      caretRange.startOffset = at + value.length;
+      extendStart = caretRange.startOffset;
+      return true;
+    }
+    if (command === 'delete') {
+      textNode.nodeValue = textNode.nodeValue.slice(0, extendStart) + textNode.nodeValue.slice(caretRange.startOffset);
+      caretRange.startOffset = extendStart;
+      return true;
+    }
+    return false;
+  };
+
+  const event = shiftEnter(editable);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(editable.textContent, '- item\n- ');
+
+  textNode.nodeValue = '- ';
+  caretRange.startOffset = 2;
+  extendStart = 2;
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(editable)), true);
+  assert.equal(editable.textContent, '');
+});

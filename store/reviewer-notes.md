@@ -9,7 +9,7 @@ file). Both languages say the same thing.
 
 ### What the extension does
 
-Muse Notify (Unofficial) v1.2.0 adds completion notifications and a sidebar status view to
+Muse Notify (Unofficial) v1.3.0 adds completion notifications and a sidebar status view to
 muse.ai. It observes the muse.ai tab the user already has open and reports reply completion,
 approval requests, and background-task completion through local sound, desktop notifications,
 a toolbar badge, and a sidebar marker. Automatic approval is off by default; when explicitly
@@ -49,7 +49,10 @@ With a signed-in account:
 6. Prompt history (v1.2, on by default): send a couple of prompts in a chat, then press ↑ at
    the start of the composer to recall the previous one; ↓ past the newest entry restores
    your draft. Nothing is sent automatically, and reloading the tab clears the history.
-7. Automatic approval (v1.1, default OFF): open the popup, read the risk confirmation, and
+7. List continuation (v1.3, on by default): type `- item` and press Shift+Enter; `- ` is
+   inserted on the next line. Pressing Shift+Enter again on the empty item removes the
+   marker. Plain Enter still sends. The toggle in the popup turns this off.
+8. Automatic approval (v1.1, default OFF): open the popup, read the risk confirmation, and
    enable it explicitly. Pick "network only" (or "all except payments"). Use "Check
    connection" to see pending/eligible counts without submitting anything. When an eligible
    approval appears it is approved through the page's existing connection and no approval
@@ -106,7 +109,7 @@ https://github.com/wai55555/muse-ai-notify/issues
 
 ### 拡張の目的
 
-Muse Notify (Unofficial) v1.2.0 は、muse.ai に完了通知とサイドバー状態表示を追加します。
+Muse Notify (Unofficial) v1.3.0 は、muse.ai に完了通知とサイドバー状態表示を追加します。
 ユーザーが既に開いている muse.ai のタブを観測し、返信完了・承認リクエスト・
 背景作業の完了を、ローカルの音・デスクトップ通知・ツールバーバッジ・サイドバーのマーカーで
 知らせます。
@@ -137,7 +140,10 @@ popup は検出異常（`selector-missing`）を表示し、バッジが「!」�
 6. プロンプト履歴（v1.2・既定 ON）: チャットでプロンプトを数件送った後、入力欄の先頭で
    ↑ を押すと直前のプロンプトが呼び出され、最新より先で ↓ すると下書きが復元されます。
    自動で送信されることはなく、タブの再読み込みで履歴は消えます。
-7. 自動承認（v1.1・既定 OFF）: popup でリスク確認を読み、明示的に有効化します。
+7. リスト継続（v1.3・既定 ON）: `- 項目` と入力して Shift+Enter を押すと次行に `- ` が
+   入ります。空項目でもう一度押すとマーカーが消えます。Enter 単独は従来どおり送信です。
+   popup のトグルで無効化できます。
+8. 自動承認（v1.1・既定 OFF）: popup でリスク確認を読み、明示的に有効化します。
    「ネットワークのみ」または「決済を除くすべて」を選び、「接続確認」で保留・対象件数を
    確認できます（何も送信しません）。対象の承認が出るとページの既存接続で自動承認され、
    承認音は鳴りません。決済系は常に対象外です。実行中に無効化すると残りの送信は止まります。

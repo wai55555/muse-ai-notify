@@ -621,6 +621,7 @@ const SHARED_FILES = [
   'src/shared/i18n.js',
   'src/shared/masking.js',
   'src/shared/state-machine.js',
+  'src/shared/list-continuation.js',
   'src/shared/dom-utils.js'
 ];
 

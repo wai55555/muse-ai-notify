@@ -135,7 +135,7 @@ test('notifies for short replies by default (threshold 0, user decision)', () =>
 
 test('migrates the v1 default threshold (5s) to the new default (0) (settings schema v3)', () => {
   const Muse = load();
-  assert.equal(Muse.settings.VERSION, 4);
+  assert.equal(Muse.settings.VERSION, 5);
 
   const migrated = Muse.settings.normalize({
     version: 1,
@@ -148,7 +148,7 @@ test('migrates the v1 default threshold (5s) to the new default (0) (settings sc
   assert.equal(migrated.types.reply.minDurationMs, 0);
   assert.equal(migrated.types.background.minDurationMs, 0);
   assert.equal(migrated.types.reply.volume, 0.4, '他の設定は保持する');
-  assert.equal(migrated.version, 4);
+  assert.equal(migrated.version, 5);
 
   const explicit = Muse.settings.normalize({
     version: 1,
@@ -161,7 +161,7 @@ test('migrates the v1 default threshold (5s) to the new default (0) (settings sc
 test('auto-approve settings default OFF and normalize invalid scopes to network (schema v3)', () => {
   const Muse = load();
   const defaults = Muse.settings.defaults();
-  assert.equal(Muse.settings.VERSION, 4);
+  assert.equal(Muse.settings.VERSION, 5);
   assert.deepEqual(plain(defaults.global.autoApprove), { enabled: false, scope: 'network' });
 
   const enabled = Muse.settings.normalize({ global: { autoApprove: { enabled: true, scope: 'all' } } });
@@ -172,7 +172,7 @@ test('auto-approve settings default OFF and normalize invalid scopes to network 
 
   const missing = Muse.settings.normalize({ global: { enabled: true } });
   assert.deepEqual(plain(missing.global.autoApprove), { enabled: false, scope: 'network' });
-  assert.equal(missing.version, 4);
+  assert.equal(missing.version, 5);
 });
 
 test('prompt history settings default ON in schema v4', () => {
@@ -186,4 +186,14 @@ test('prompt history settings default ON in schema v4', () => {
   assert.deepEqual(plain(broken.global.promptHistory), { enabled: true });
   const missing = Muse.settings.normalize({ global: { enabled: true } });
   assert.deepEqual(plain(missing.global.promptHistory), { enabled: true });
+});
+
+test('list continuation settings default ON in schema v5', () => {
+  const Muse = load();
+  assert.deepEqual(plain(Muse.settings.defaults().global.listContinuation), { enabled: true });
+  const off = Muse.settings.normalize({ global: { listContinuation: { enabled: false } } });
+  assert.deepEqual(plain(off.global.listContinuation), { enabled: false });
+  const missing = Muse.settings.normalize({ global: { enabled: true } });
+  assert.deepEqual(plain(missing.global.listContinuation), { enabled: true });
+  assert.equal(missing.version, 5);
 });

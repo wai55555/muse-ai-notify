@@ -26,6 +26,10 @@ extension does with data.
   composer. The history (at most 50 prompts per chat) is kept only in the tab's memory:
   it is never written to storage, sent to the background worker, or included in
   diagnostics, and it disappears when the tab reloads.
+- **List continuation (on by default; can be turned off in the popup).** When you press
+  Shift+Enter in the composer, the extension reads the current draft only inside the page
+  to insert the next list marker. Draft text is never stored, sent, or included in
+  diagnostics.
 - **Network.** The extension makes no network requests except the browser loading the
   extension's own files, and `chrome.scripting` calls into the muse.ai page that is already
   open. It does not open WebSockets or reimplement muse.ai's private protocol.
@@ -47,6 +51,8 @@ extension does with data.
 - プロンプト履歴（既定で有効。popup で無効化できます）: 入力欄で ↑ / ↓ を押してこの
   会話で以前送ったプロンプトを呼び戻せます。履歴（会話あたり最大50件）はタブのメモリ内に
   だけ保持され、保存・送信・診断への混入はなく、再読み込みで消えます。
+- リスト継続（既定で有効。popup で無効化できます）: Shift+Enter 時に下書きをページ内で
+  読んで次の項目マーカーを挿入するだけです。下書きは保存・送信されず、診断にも含まれません。
 - 保存はブラウザ内のみ（`chrome.storage` と IndexedDB）。作者のサーバへ同期しません。
 - 通信は拡張自身のファイル読み込みと、開いている muse.ai ページへの `chrome.scripting`
   呼び出しのみです。独自 WebSocket やプロトコル再実装は行いません。

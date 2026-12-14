@@ -14,15 +14,18 @@ A Chrome extension (Manifest V3) that observes **muse.ai** and adds:
 3. **Prompt history (on by default)** — press ↑ / ↓ in the composer to recall prompts
    you sent earlier in the same chat (up to 50, in tab memory only; never stored or sent,
    cleared on reload). Your draft is stashed and restored, and nothing is sent for you.
-4. **Automatic approval (opt-in, default OFF)** — when you explicitly enable it, the extension
+4. **List continuation (on by default)** — Shift+Enter in the composer inserts the next
+   Markdown list marker (`- `, `2. `, …); pressing it on an empty item ends the list.
+   It never sends for you, and draft text never leaves the page.
+5. **Automatic approval (opt-in, default OFF)** — when you explicitly enable it, the extension
    can approve eligible muse.ai approval requests (network, or all non-payment types) without
    waiting for you. It only uses the page's existing connection, never clicks the DOM, never
    denies, never invents a scope, and always excludes checkout/payment requests. The switch is
    off after installation and after updates; every enable requires a risk confirmation. See
    [the v1.1 specification](doc/muse-notify-auto-approve-v1.1-spec.md).
-5. **Visual channels** — toolbar badge (unread count, or "!" on detection errors), tooltip,
+6. **Visual channels** — toolbar badge (unread count, or "!" on detection errors), tooltip,
    and a favicon dot on the attributed tab.
-6. **Settings and self-diagnostics** — per-kind sound/volume/foreground/visual/threshold/priority,
+7. **Settings and self-diagnostics** — per-kind sound/volume/foreground/visual/threshold/priority,
    mute (global or timed), test fire, health, playback attempts, suppression reasons, masked
    diagnostics copy, and a Phase 0 probe. The UI follows the browser language
    (Japanese for `ja*`, English otherwise); notification copy does the same.
@@ -100,7 +103,7 @@ only (`chrome.storage` and IndexedDB). See [PRIVACY.md](PRIVACY.md).
 ## Testing
 
 ```bash
-npm test                # 232 tests, Node's built-in runner, no dependencies
+npm test                # 240 tests, Node's built-in runner, no dependencies
 npm run test:coverage   # V8 coverage
 node tools/make_fixture_html.js   # regenerate the Chrome smoke fixture
 ```
@@ -126,7 +129,7 @@ src/content/content.js        observation, wake relay, sidebar/visual painting
 src/background/               service worker, state machine driving, notifications, audio
 src/offscreen/                sound-only offscreen document
 src/popup/                    popup UI
-test/                         fake Chrome / fake DOM harness and 232 tests
+test/                         fake Chrome / fake DOM harness and 240 tests
 tools/                        icon generator and fixture generator
 docs/                         design records, probes, manual tests, Web Store notes
 doc/                          the v1 specification (Japanese)
@@ -155,6 +158,9 @@ muse.ai の使い勝手を上げる**非公式**の Chrome 拡張（Manifest V3�
 - **プロンプト履歴（既定 ON）**: 入力欄で ↑ / ↓ を押すと、この会話で以前送った
   プロンプト（最大50件）を呼び戻せます。履歴はタブのメモリ内にだけ保持し、保存・送信は
   せず、再読み込みで消えます。下書きは退避・復元され、送信は行いません。
+- **リスト継続（既定 ON）**: 入力欄で Shift+Enter を押すと、次の Markdown 項目マーカー
+  （`- `、`2. ` など）が自動入力されます。空項目での改行でリストを終了します。自動送信は
+  せず、下書きはページ外へ出しません。
 - **視覚通知**: バッジ（未読件数、検出異常時は「!」）、ツールチップ、favicon。
 - **設定・自己診断**: 種別ごとの音・音量・前面可否・視覚通知・しきい値（既定 0）・priority、
   ミュート（全体／タイマー）、テスト再生、health・再生試行・抑制理由の表示、

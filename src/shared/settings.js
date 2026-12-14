@@ -5,7 +5,7 @@
   const Muse = globalScope.Muse;
   const { KIND, CONFIG_KINDS } = Muse.constants;
 
-  const SETTINGS_VERSION = 4;
+  const SETTINGS_VERSION = 5;
 
   function typeDefaults(kind) {
     const base = {
@@ -56,7 +56,8 @@
         mute: { all: false, until: null },
         theme: 'auto',
         autoApprove: { enabled: false, scope: 'network' },
-        promptHistory: { enabled: true }
+        promptHistory: { enabled: true },
+        listContinuation: { enabled: true }
       },
       types
     };
@@ -158,6 +159,11 @@
     const promptHistory = isPlainObject(merged.global.promptHistory) ? merged.global.promptHistory : {};
     merged.global.promptHistory = {
       enabled: asBool(promptHistory.enabled, true)
+    };
+    // List continuation (v1.3): default ON.
+    const listContinuation = isPlainObject(merged.global.listContinuation) ? merged.global.listContinuation : {};
+    merged.global.listContinuation = {
+      enabled: asBool(listContinuation.enabled, true)
     };
 
     // types
