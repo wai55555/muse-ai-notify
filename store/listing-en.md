@@ -16,6 +16,7 @@ Muse Notify is an unofficial companion for muse.ai. It watches the muse.ai tab y
 - **Approval requests** — an immediate notification with the approval type. The notification is cleared when the request is resolved.
 - **Background tasks** — completion of background work, plus a separate failure channel (quota, refusal, delivery unconfirmed, type mismatch, system cancellation, stalled).
 - **Prompt history (on by default)** — press ↑ / ↓ in the composer to recall prompts you sent earlier in the same chat (up to 50). History stays only in tab memory: it is never stored or sent, your draft is restored when you browse past the newest entry, and nothing is sent on your behalf.
+- **List continuation (on by default)** — Shift+Enter in the composer inserts the next Markdown list marker (for example `- ` or `2. `); pressing it on an empty item ends the list. It never sends for you, and draft text never leaves the page.
 - **Automatic approval (opt-in, default OFF)** — when explicitly enabled, approves eligible muse.ai approval requests (network only, or all non-payment types) through the page's existing connection. It never denies, never invents a scope, never clicks the DOM, and always excludes checkout/payment requests. Every enable requires a risk confirmation. A run is limited to 60 seconds; remaining approvals continue on the next scan. While it is on, the toolbar badge is purple and the popup shows an active-mode banner.
 - **Sidebar status** — running / waiting-for-approval / done-unread markers on side-chat rows, drawn with CSS pseudo-elements. The page text is never modified.
 - **Visual channels** — toolbar badge, tooltip, and a favicon dot on the tab that owns the event.
@@ -40,6 +41,10 @@ This extension is not affiliated with Meta or muse.ai.
 ## What's new in 1.2.0
 
 - Prompt history is on by default: press ↑ / ↓ in the composer to recall earlier prompts from the same chat (up to 50, tab memory only). Turn it off in the popup at any time.
+
+## What's new in 1.3.0
+
+- List continuation: Shift+Enter inserts the next Markdown list marker in the composer (on by default; turn it off in the popup).
 
 ## Category
 

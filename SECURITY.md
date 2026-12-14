@@ -21,6 +21,10 @@ exception: while browsing that history with the arrow keys, it replaces only the
 text — it never sends a prompt, clicks anything, or touches attachments. Draft text is
 stashed and restored, manual edits exit browsing without losing the edit, and the history
 text itself never leaves the content script (no storage, service worker, or diagnostics).
+List continuation (on by default; turn it off in the popup) is a third bounded exception:
+on Shift+Enter only, it inserts the next list marker or removes an empty item's marker in
+the composer. It never sends a prompt, and draft text is read only inside the content
+script to decide.
 Automatic approval is bounded as follows:
 
 - **Off by default.** Installation and updates never enable it. Every enable requires an

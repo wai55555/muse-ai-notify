@@ -159,6 +159,7 @@ test('the content-script shared modules exist in the correct order', () => {
     'src/shared/i18n.js',
     'src/shared/state-machine.js',
     'src/shared/masking.js',
+    'src/shared/list-continuation.js',
     'src/shared/dom-utils.js',
     'src/content/content.js'
   ];
@@ -205,8 +206,8 @@ test('manifest strings are localized for English and Japanese (_locales)', () =>
   assert.match(messagesByLocale.ja.extName.message, /非公式/);
 });
 
-test('v1.2.0 version and third-party attribution are present', () => {
-  assert.equal(manifest.version, '1.2.0');
+test('v1.3.0 version and third-party attribution are present', () => {
+  assert.equal(manifest.version, '1.3.0');
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.version, manifest.version);
   const notices = fs.readFileSync(path.join(ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
