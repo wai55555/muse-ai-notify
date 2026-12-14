@@ -2005,7 +2005,8 @@
             'reinject-content-script',
             'threshold-default-zero',
             'failure-code-reset',
-            'prompt-history'
+            'prompt-history',
+            'list-continuation'
           ]
         },
         generatedAt: new Date(now()).toISOString(),

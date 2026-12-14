@@ -52,6 +52,7 @@
       promptHistoryIds: {},
       promptHistoryConversationId: null,
       promptHistoryBaseline: false,
+      listContinuationEnabled: false,
       promptNav: null,
       promptInserting: false
     };
@@ -1017,10 +1018,10 @@
         if (done || !node) return;
         if (node.nodeType === 3) {
           if (node === range.startContainer) {
-            out += String(node.nodeValue || '').slice(0, range.startOffset || 0);
+            out += String(node.nodeValue || '').replace(/\u00a0/g, ' ').slice(0, range.startOffset || 0);
             done = true;
           } else {
-            out += String(node.nodeValue || '');
+            out += String(node.nodeValue || '').replace(/\u00a0/g, ' ');
           }
           return;
         }
@@ -1169,6 +1170,202 @@
       if (runtime.promptNav) exitPromptNav();
     }
 
+
+    /* List continuation (v1.3): Shift+Enter inserts the next list marker. */
+
+    function setListContinuationEnabled(enabled) {
+      runtime.listContinuationEnabled = enabled === true;
+    }
+
+    function textAfterCaret(el, range) {
+      let out = '';
+      let started = false;
+      const blockTags = ['DIV', 'P', 'LI', 'TR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'PRE'];
+      const visit = (node) => {
+        if (!node) return;
+        if (node.nodeType === 3) {
+          const value = String(node.nodeValue || '').replace(/\u00a0/g, ' ');
+          if (node === range.startContainer) {
+            out += value.slice(range.startOffset || 0);
+            started = true;
+          } else if (started) {
+            out += value;
+          }
+          return;
+        }
+        if (node.nodeType !== 1) return;
+        if ((node.tagName || '') === 'BR') {
+          if (started) out += '\n';
+          if (node === range.startContainer) started = true;
+          return;
+        }
+        const children = node.childNodes || node.children || [];
+        if (node === range.startContainer) {
+          const from = typeof range.startOffset === 'number' ? range.startOffset : 0;
+          started = true;
+          for (let i = from; i < children.length; i += 1) visit(children[i]);
+          return;
+        }
+        for (let i = 0; i < children.length; i += 1) visit(children[i]);
+        if (node !== el && blockTags.indexOf(node.tagName || '') !== -1 && started) out += '\n';
+      };
+      visit(el);
+      return out;
+    }
+
+    function getEditableCaret(el) {
+      const tag = el.tagName || '';
+      if (tag === 'TEXTAREA' || tag === 'INPUT') {
+        if (typeof el.selectionStart !== 'number' || typeof el.selectionEnd !== 'number') return null;
+        if (el.selectionStart !== el.selectionEnd) return null;
+        const text = readEditableText(el).replace(/\u00a0/g, ' ');
+        if (el.selectionStart < 0 || el.selectionStart > text.length) return null;
+        return { text, caret: el.selectionStart };
+      }
+      try {
+        const selection = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
+        if (!selection || !selection.rangeCount) return null;
+        if (typeof selection.isCollapsed === 'boolean' && !selection.isCollapsed) return null;
+        const range = selection.getRangeAt(0);
+        if (!range || range.collapsed === false) return null;
+        if (!isDescendantOf(range.startContainer, el)) return null;
+        const before = textBeforeCaret(el, range);
+        const projected = before + textAfterCaret(el, range);
+        const normalize = (value) => String(value || '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').replace(/\n+$/g, '');
+        if (normalize(projected) !== normalize(readEditableText(el))) return null;
+        return { text: projected, caret: before.length };
+      } catch (err) {
+        return null;
+      }
+    }
+
+    function snapshotSelection(el) {
+      try {
+        const tag = el.tagName || '';
+        if (tag === 'TEXTAREA' || tag === 'INPUT') {
+          return { kind: 'field', start: el.selectionStart, end: el.selectionEnd };
+        }
+        const selection = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
+        if (!selection || !selection.rangeCount) return null;
+        const range = selection.getRangeAt(0);
+        if (!range) return null;
+        return {
+          kind: 'range',
+          range: typeof range.cloneRange === 'function' ? range.cloneRange() : range
+        };
+      } catch (err) {
+        return null;
+      }
+    }
+
+    function restoreSelection(el, saved) {
+      if (!saved) return;
+      try {
+        if (saved.kind === 'field') {
+          if (typeof el.setSelectionRange === 'function') el.setSelectionRange(saved.start, saved.end);
+          else { el.selectionStart = saved.start; el.selectionEnd = saved.end; }
+          return;
+        }
+        const selection = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
+        if (selection && typeof selection.removeAllRanges === 'function'
+          && typeof selection.addRange === 'function') {
+          selection.removeAllRanges();
+          selection.addRange(saved.range);
+        }
+      } catch (err) { /* ignore */ }
+    }
+
+    function execInsertAtCaret(el, insertText) {
+      if (!doc || typeof doc.execCommand !== 'function') return false;
+      const saved = snapshotSelection(el);
+      try {
+        const tag = el.tagName || '';
+        if (tag === 'TEXTAREA' || tag === 'INPUT') {
+          const at = typeof el.selectionStart === 'number' ? el.selectionStart : 0;
+          try {
+            if (typeof el.setSelectionRange === 'function') el.setSelectionRange(at, at);
+            else { el.selectionStart = at; el.selectionEnd = at; }
+          } catch (err) { /* ignore */ }
+        } else {
+          const selection = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
+          const range = selection && selection.rangeCount ? selection.getRangeAt(0) : null;
+          if (selection && range && typeof range.cloneRange === 'function'
+            && typeof selection.removeAllRanges === 'function' && typeof selection.addRange === 'function') {
+            const cloned = range.cloneRange();
+            selection.removeAllRanges();
+            selection.addRange(cloned);
+          }
+        }
+        const ok = !!doc.execCommand('insertText', false, insertText);
+        if (!ok) restoreSelection(el, saved);
+        return ok;
+      } catch (err) {
+        restoreSelection(el, saved);
+        return false;
+      }
+    }
+
+    function execDeleteBefore(el, caret, count) {
+      if (!doc || typeof doc.execCommand !== 'function') return false;
+      const saved = snapshotSelection(el);
+      try {
+        const tag = el.tagName || '';
+        if (tag === 'TEXTAREA' || tag === 'INPUT') {
+          try {
+            if (typeof el.setSelectionRange === 'function') el.setSelectionRange(caret - count, caret);
+            else { el.selectionStart = caret - count; el.selectionEnd = caret; }
+          } catch (err) { /* ignore */ }
+          if (el.selectionStart !== caret - count || el.selectionEnd !== caret) {
+            restoreSelection(el, saved);
+            return false;
+          }
+        } else {
+          const selection = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
+          if (!selection || typeof selection.modify !== 'function') return false;
+          for (let i = 0; i < count; i += 1) selection.modify('extend', 'backward', 'character');
+          const extended = selection.rangeCount ? selection.getRangeAt(0) : null;
+          const selectedLength = extended && typeof extended.toString === 'function'
+            ? extended.toString().length : -1;
+          if (selectedLength !== count) {
+            restoreSelection(el, saved);
+            return false;
+          }
+        }
+        const ok = !!doc.execCommand('delete');
+        if (!ok) restoreSelection(el, saved);
+        return ok;
+      } catch (err) {
+        restoreSelection(el, saved);
+        return false;
+      }
+    }
+
+    function onListContinuationKeyDown(event) {
+      if (!runtime.listContinuationEnabled) return false;
+      if (!event || event.key !== 'Enter' || !event.shiftKey) return false;
+      if (event.ctrlKey || event.metaKey || event.altKey) return false;
+      if (event.isComposing || event.keyCode === 229) return false;
+      const found = findComposerEditable(event.target);
+      if (!found) return false;
+      const editable = found.editable;
+      if ((editable.tagName || '') === 'INPUT') return false;
+      const info = getEditableCaret(editable);
+      if (!info) return false;
+      const plan = Muse.listContinuation && Muse.listContinuation.planListContinuation
+        ? Muse.listContinuation.planListContinuation(info.text, info.caret)
+        : null;
+      if (!plan) return false;
+      let ok = false;
+      if (plan.type === 'continue') {
+        ok = execInsertAtCaret(editable, plan.insert);
+      } else if (plan.type === 'exit') {
+        ok = execDeleteBefore(editable, info.caret, plan.deleteBefore);
+      }
+      if (!ok) return false;
+      preventPromptEvent(event);
+      return true;
+    }
+
     function bindWindowListeners() {
       if (!win || typeof win.addEventListener !== 'function') return;
       win.addEventListener('message', (event) => {
@@ -1190,6 +1387,7 @@
         });
         doc.addEventListener('focus', () => clearVisualOnVisible(), true);
         doc.addEventListener('keydown', onPromptHistoryKeyDown, true);
+        doc.addEventListener('keydown', onListContinuationKeyDown, true);
         doc.addEventListener('input', onPromptHistoryInput, true);
         doc.addEventListener('click', onPromptHistoryClick, true);
         doc.addEventListener('focusout', onPromptHistoryFocusOut, true);
@@ -1247,6 +1445,8 @@
                 const normalized = Muse.settings.normalize(changes[key].newValue);
                 setPromptHistoryEnabled(!!(normalized.global.promptHistory
                   && normalized.global.promptHistory.enabled));
+                setListContinuationEnabled(!!(normalized.global.listContinuation
+                  && normalized.global.listContinuation.enabled));
               } catch (err) { /* ignore */ }
             }
           });
@@ -1259,6 +1459,8 @@
           const normalized = Muse.settings.normalize(values && values[Muse.constants.STORAGE_KEY.SETTINGS]);
           setPromptHistoryEnabled(!!(normalized.global.promptHistory
             && normalized.global.promptHistory.enabled));
+          setListContinuationEnabled(!!(normalized.global.listContinuation
+            && normalized.global.listContinuation.enabled));
         } catch (err) { /* ignore */ }
         const data = snapshot();
         sendSnapshot('start', true);
@@ -1287,6 +1489,8 @@
       onPromptHistoryKeyDown,
       onPromptHistoryInput,
       setPromptHistoryEnabled,
+      onListContinuationKeyDown,
+      setListContinuationEnabled,
       onPushWake,
       ensurePolling,
       stopPolling,

@@ -48,7 +48,7 @@
   <section class="card" id="auto-approve">
     <h2 data-i18n="ui.autoApprove.title">Automatic approval</h2>
     <div class="field">
-      <label data-i18n="ui.autoApprove.enable">Enable automatic approval</label>
+      <label for="auto-approve-enabled" data-i18n="ui.autoApprove.enable">Enable automatic approval</label>
       <input type="checkbox" id="auto-approve-enabled">
     </div>
     <div class="field">
@@ -83,10 +83,19 @@
   <section class="card" id="prompt-history">
     <h2 data-i18n="ui.promptHistory.title">Prompt history</h2>
     <div class="field">
-      <label data-i18n="ui.promptHistory.enable">Enable prompt history</label>
+      <label for="prompt-history-enabled" data-i18n="ui.promptHistory.enable">Enable prompt history</label>
       <input type="checkbox" id="prompt-history-enabled">
     </div>
     <p class="note" data-i18n="ui.promptHistory.note">Press up/down in the composer to recall earlier prompts in this chat. History stays only in tab memory and is never stored or sent.</p>
+  </section>
+
+  <section class="card" id="list-continuation">
+    <h2 data-i18n="ui.listContinuation.title">List continuation</h2>
+    <div class="field">
+      <label for="list-continuation-enabled" data-i18n="ui.listContinuation.enable">Enable list continuation</label>
+      <input type="checkbox" id="list-continuation-enabled">
+    </div>
+    <p class="note" data-i18n="ui.listContinuation.note">Shift+Enter inserts the next list marker.</p>
   </section>
 
   <nav class="tabs" id="type-tabs" role="tablist"></nav>

@@ -861,11 +861,11 @@ test('migrates and persists v1 settings on load (default threshold 5s to 0)', as
     }
   });
   await ctx.core.init();
-  assert.equal(ctx.core.memory.settings.version, 4);
+  assert.equal(ctx.core.memory.settings.version, 5);
   assert.equal(ctx.core.memory.settings.types.reply.minDurationMs, 0);
   assert.equal(ctx.core.memory.settings.types.reply.volume, 0.5);
   const stored = ctx.fake.storage.local._data().settings;
-  assert.equal(stored.version, 4, '移行結果を storage に書き戻す');
+  assert.equal(stored.version, 5, '移行結果を storage に書き戻す');
   assert.equal(stored.types.reply.minDurationMs, 0);
 });
 
@@ -873,9 +873,10 @@ test('includes build identification (version and capabilities) in diagnostics', 
   const ctx = setup({});
   const diagnostics = ctx.core.buildDiagnostics();
   assert.match(diagnostics.version, /^\d+\.\d+\.\d+$/, 'バージョンはマスクせず出す');
-  assert.equal(diagnostics.build.settingsSchema, 4);
+  assert.equal(diagnostics.build.settingsSchema, 5);
   assert.ok(diagnostics.build.capabilities.indexOf('reinject-content-script') !== -1);
   assert.ok(diagnostics.build.capabilities.indexOf('threshold-default-zero') !== -1);
+  assert.ok(diagnostics.build.capabilities.indexOf('list-continuation') !== -1);
   assert.ok(diagnostics.reinject, 'includes reinjection state (build identifier)');
 });
 

@@ -61,6 +61,25 @@ class FakeNode {
     this._allNodes = [];
     this._text = String(value == null ? '' : value);
   }
+  get innerText() {
+    if (this.nodeType === 3) return this._text;
+    const blockTags = ['DIV', 'P', 'LI', 'TR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'PRE'];
+    const nodes = this._allNodes || this.children;
+    let out = this._text || '';
+    for (const child of nodes) {
+      if (child.tagName === 'BR') { out += '\n'; continue; }
+      const text = child.nodeType === 3 ? child._text : child.innerText;
+      if (child.nodeType === 1 && blockTags.indexOf(child.tagName) !== -1) {
+        if (out && out.charAt(out.length - 1) !== '\n') out += '\n';
+        out += text;
+      } else {
+        out += text;
+      }
+    }
+    return out;
+  }
+  set innerText(value) { this.textContent = value; }
+
   get nodeValue() { return this._text; }
   set nodeValue(value) { this._text = String(value == null ? '' : value); }
   setAttribute(name, value) {
@@ -457,10 +476,34 @@ function createFakeChrome(options) {
   const created = { notifications: {}, badges: [], titles: [], offscreenDocs: [], injected: [] };
   const tabs = opts.tabs ? opts.tabs.map((tab) => Object.assign({ active: false, windowId: 1, lastAccessed: 0 }, tab)) : [];
   const windows = opts.windows || [{ id: 1, focused: true, state: 'normal' }];
-  const storage = {
-    local: createStorageArea(opts.local),
-    session: createStorageArea(opts.session)
+  const storageListeners = [];
+  const emitStorageChange = (changes, areaName) => {
+    for (const fn of storageListeners.slice()) fn(changes, areaName);
   };
+  const wrapStorage = (area, areaName) => {
+    const originalSet = area.set;
+    const originalRemove = area.remove;
+    area.set = async (values) => {
+      await originalSet(values);
+      const changes = {};
+      for (const key of Object.keys(values)) changes[key] = { newValue: clone(values[key]) };
+      emitStorageChange(changes, areaName);
+    };
+    area.remove = async (keys) => {
+      await originalRemove(keys);
+      const list = Array.isArray(keys) ? keys : [keys];
+      const changes = {};
+      for (const key of list) changes[key] = { oldValue: undefined };
+      emitStorageChange(changes, areaName);
+    };
+    return area;
+  };
+  const storage = {
+    local: wrapStorage(createStorageArea(opts.local), 'local'),
+    session: wrapStorage(createStorageArea(opts.session), 'session')
+  };
+  storage.onChanged = { addListener: (fn) => storageListeners.push(fn) };
+  storage._emit = emitStorageChange;
   const scriptQueue = (opts.scriptResults || []).slice();
 
   const chrome = {
@@ -621,6 +664,7 @@ const SHARED_FILES = [
   'src/shared/i18n.js',
   'src/shared/masking.js',
   'src/shared/state-machine.js',
+  'src/shared/list-continuation.js',
   'src/shared/dom-utils.js'
 ];
 

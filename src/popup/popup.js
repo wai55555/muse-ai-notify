@@ -150,6 +150,7 @@
     renderOnboarding();
     renderAutoApprove();
     renderPromptHistory();
+    renderListContinuation();
     renderTabs();
     renderPanel();
     renderCustomSounds();
@@ -225,6 +226,12 @@
     const promptHistory = (state.settings.global && state.settings.global.promptHistory)
       || { enabled: false };
     $('prompt-history-enabled').checked = promptHistory.enabled === true;
+  }
+
+  function renderListContinuation() {
+    const listContinuation = (state.settings.global && state.settings.global.listContinuation)
+      || { enabled: true };
+    $('list-continuation-enabled').checked = listContinuation.enabled === true;
   }
 
   function renderTabs() {
@@ -590,6 +597,13 @@
     $('enabled-all').addEventListener('change', async (event) => {
       const next = Muse.settings.normalize(state.settings);
       next.global.enabled = event.target.checked;
+      state.settings = next;
+      await send({ type: MSG.POPUP_SET_SETTINGS, settings: next });
+      await refresh();
+    });
+    $('list-continuation-enabled').addEventListener('change', async (event) => {
+      const next = Muse.settings.normalize(state.settings);
+      next.global.listContinuation = { enabled: event.target.checked === true };
       state.settings = next;
       await send({ type: MSG.POPUP_SET_SETTINGS, settings: next });
       await refresh();
