@@ -1662,7 +1662,6 @@ test('a late tabs.sendMessage callback after timeout still reads runtime.lastErr
 
 /* Fix tests: orphan generation reinjection and diagnostics */
 
-
 test('diagnostics expose per-tab health, ping, reinjection, generation, auto-disable, composer, and last scan without body text', async () => {
   const ctx = setup({});
   ctx.tabSnapshots[1] = snapshot({
@@ -1724,3 +1723,17 @@ test('detects a stale generation response and reinjects the content script', asy
   assert.equal(ctx.fake.tabs[0].discarded, undefined);
 });
 
+test('discarded tabs stay stopped and surface the discarded detail without reload', async () => {
+  const ctx = setup({
+    tabs: [{ id: 1, url: 'https://muse.ai/c/' + CONV, active: true, windowId: 1, discarded: true }]
+  });
+  await ctx.scan();
+  const state = await ctx.core.getPopupState();
+  assert.equal(state.tabs[0].discarded, true);
+  assert.equal(state.tabs[0].healthDetail, 'discarded');
+  const diagnostics = ctx.core.buildDiagnostics();
+  const entry = diagnostics.tabs.find((item) => item.tabId === 1);
+  assert.equal(entry.discarded, true);
+  assert.equal(entry.lastPing.code, 'tab-discarded');
+  assert.equal(typeof ctx.fake.chrome.tabs.reload, 'undefined');
+});

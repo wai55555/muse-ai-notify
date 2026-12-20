@@ -432,3 +432,19 @@ test('list continuation note describes bullet lists with - and 1. 2. in Japanese
   assert.ok(enNote.indexOf('-') !== -1, enNote);
   assert.ok(enNote.indexOf('1. 2.') !== -1, enNote);
 });
+
+test('a discarded tab is shown as stopped instead of the reload advice', async () => {
+  const ui = loadPopup({
+    state: {
+      healthSummary: [{ tabId: 1, code: 'tab-gone', detail: 'discarded', since: 1 }],
+      tabs: [{
+        tabId: 1, active: true, health: 'tab-gone', healthDetail: 'discarded', discarded: true,
+        route: 'none', rpcCode: null, conversationId: null, lastSnapshotAt: null
+      }]
+    }
+  });
+  await settle();
+  const text = ui.doc.getElementById('tab-list').textContent;
+  assert.ok(text.indexOf('破棄状態のため停止中') !== -1, text);
+  assert.equal(text.indexOf('再読み込みすると'), -1, 'the discarded tab is not told to auto-reload');
+});

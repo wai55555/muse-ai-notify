@@ -1487,7 +1487,10 @@
     /* List continuation (v1.3): Shift+Enter inserts the next list marker. */
 
     function setListContinuationEnabled(enabled) {
-      runtime.listContinuationEnabled = enabled === true;
+      const next = enabled === true;
+      const was = runtime.listContinuationEnabled === true;
+      runtime.listContinuationEnabled = next;
+      if (next && !was) runtime.listContinuationDisabled = false;
     }
 
     function textAfterCaret(el, range) {
@@ -1796,7 +1799,10 @@
       const matched = ok && normalizeForComparison(actual) === normalizeForComparison(expected);
       if (!matched) {
         const unchanged = normalizeForComparison(actual) === normalizeForComparison(draftText);
-        runtime.listContinuationDisabled = true;
+        if (!runtime.listContinuationDisabled) {
+          runtime.listContinuationDisabled = true;
+          try { sendSnapshot('list-continuation-disabled', false); } catch (err) { /* ignore */ }
+        }
         if (unchanged) return false;
         const restored = restoreListDraft(editable, draftText, info.caret);
         if (!restored) {

@@ -24,6 +24,10 @@ function loadContent(doc, options) {
       if (!windowListeners[type]) windowListeners[type] = [];
       windowListeners[type].push(handler);
     },
+    removeEventListener(type, handler) {
+      if (!windowListeners[type]) return;
+      windowListeners[type] = windowListeners[type].filter((item) => item !== handler);
+    },
     postMessage(message) { sent.push(message); },
     MutationObserver: class MutationObserver {
       constructor() {}
@@ -2054,3 +2058,50 @@ test('a content script with an invalidated extension context retires without tou
   assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(editable)), false);
 });
 
+/* Fix tests: auto-disable reset and diagnostics fields */
+
+test('toggling list continuation off and on clears the automatic disable', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  let swallow = true;
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    if (swallow) return true;
+    const start = area.selectionStart;
+    const end = area.selectionEnd;
+    area.value = area.value.slice(0, start) + value + area.value.slice(end);
+    area.selectionStart = area.selectionEnd = start + value.length;
+    return true;
+  };
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+
+  ctx.runtime.setListContinuationEnabled(false);
+  ctx.runtime.setListContinuationEnabled(true);
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+  swallow = false;
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), true);
+  assert.equal(area.value, '- item\n- ');
+});
+
+test('snapshot reports generation, auto-disable, composer detection, and no body text', () => {
+  const doc = buildMuseDom({
+    messages: [{ id: 'u1', role: 'user', text: 'secret prompt body' }]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.start();
+  ctx.runtime.runtime.listContinuationDisabled = true;
+  const snap = ctx.runtime.snapshot();
+  assert.equal(typeof snap.contentGeneration, 'number');
+  assert.equal(snap.listContinuationAutoDisabled, true);
+  assert.equal(snap.composerDetected, true);
+  assert.equal(JSON.stringify(snap).includes('secret prompt body'), false);
+
+  const noComposer = buildMuseDom({ composer: false });
+  const ctx2 = loadContent(noComposer);
+  assert.equal(ctx2.runtime.snapshot().composerDetected, false);
+});
