@@ -140,11 +140,36 @@ class FakeNode {
   dispatchEvent(event) {
     const evt = event || {};
     evt.target = evt.target || this;
+    let propagationStopped = false;
+    const originalStop = typeof evt.stopPropagation === 'function' ? evt.stopPropagation : null;
+    try {
+      evt.stopPropagation = function stopPropagation() {
+        propagationStopped = true;
+        if (originalStop) originalStop.call(evt);
+      };
+    } catch (err) { /* ignore */ }
+    const path = [];
     let node = this;
     while (node) {
-      const handlers = node.listeners[evt.type] || [];
-      for (const entry of handlers.slice()) entry.handler.call(node, evt);
+      path.push(node);
       node = node.parentElement;
+    }
+    const invoke = (target, captureOnly, targetPhase) => {
+      const handlers = (target.listeners[evt.type] || []).slice();
+      let stopped = false;
+      for (const entry of handlers) {
+        if (!targetPhase && entry.capture !== captureOnly) continue;
+        entry.handler.call(target, evt);
+        if (propagationStopped) stopped = true;
+      }
+      return stopped;
+    };
+    for (let i = path.length - 1; i >= 1; i -= 1) {
+      if (invoke(path[i], true, false)) return true;
+    }
+    if (invoke(path[0], false, true)) return true;
+    for (let i = 1; i < path.length; i += 1) {
+      if (invoke(path[i], false, false)) return true;
     }
     return true;
   }
@@ -326,7 +351,7 @@ function createDocument(options) {
   doc.listeners = {};
   doc.addListenerHooks = true;
   const originalAdd = doc.addEventListener.bind(doc);
-  doc.addEventListener = (type, handler) => originalAdd(type, handler);
+  doc.addEventListener = (type, handler, capture) => originalAdd(type, handler, capture);
   doc.queryText = (selector) => (doc.querySelector(selector) ? doc.querySelector(selector).textContent : null);
   return doc;
 }

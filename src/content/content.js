@@ -57,6 +57,7 @@
       listContinuationDisabled: false,
       promptNav: null,
       promptDraftStash: null,
+      promptDraftInherited: false,
       promptInheritedNav: null,
       promptInserting: false,
       generation: null,
@@ -152,6 +153,29 @@
       } catch (err) { /* ignore */ }
     }
 
+    function readVisualHandoff() {
+      try {
+        const host = handoffHost();
+        const store = host ? host.__museExtVisualState : null;
+        return store && typeof store === 'object' ? store : null;
+      } catch (err) {
+        return null;
+      }
+    }
+
+    function writeVisualHandoff(store) {
+      try {
+        const host = handoffHost();
+        if (!host) return;
+        Object.defineProperty(host, '__museExtVisualState', {
+          value: store,
+          configurable: true,
+          enumerable: false,
+          writable: true
+        });
+      } catch (err) { /* ignore */ }
+    }
+
     function draftHandoffSnapshot() {
       const nav = runtime.promptNav;
       const inherited = runtime.promptInheritedNav;
@@ -173,7 +197,11 @@
           draft: typeof inherited.draft === 'string' ? inherited.draft : null
         };
       }
-      return { draft: typeof draft === 'string' ? draft : null, nav: navState };
+      return {
+        draft: typeof draft === 'string' ? draft : null,
+        nav: navState,
+        conversationId: runtime.conversationId || currentConversationId() || null
+      };
     }
 
     function publishDraftHandoff() {
@@ -182,6 +210,7 @@
       const snap = draftHandoffSnapshot();
       writeDraftHandoff({
         generation: runtime.generation,
+        conversationId: snap.conversationId,
         draft: snap.draft,
         nav: snap.nav
       });
@@ -189,11 +218,14 @@
 
     function claimGeneration() {
       const previous = readGeneration();
+      const currentConv = currentConversationId() || null;
       let inherited = null;
+      let inheritedVisual = null;
       try {
         const store = readDraftHandoff();
-        if (store && typeof store.generation === 'number' && store.generation === previous) {
-          const draft = typeof store.draft === 'string' && store.draft.length > 0 ? store.draft : null;
+        if (store && typeof store.generation === 'number' && store.generation === previous
+          && (store.conversationId || null) === currentConv) {
+          const draft = typeof store.draft === 'string' ? store.draft : null;
           const nav = store.nav && typeof store.nav === 'object' && typeof store.nav.draft === 'string'
             ? {
               id: store.nav.id || null,
@@ -206,6 +238,12 @@
       } catch (err) {
         inherited = null;
       }
+      try {
+        const visual = readVisualHandoff();
+        if (visual && visual.owner === previous && visual.active === true) inheritedVisual = visual;
+      } catch (err) {
+        inheritedVisual = null;
+      }
       const next = (typeof previous === 'number' ? previous : 0) + 1;
       runtime.generation = next;
       try {
@@ -215,8 +253,13 @@
         }
       } catch (err) { /* ignore */ }
       if (inherited) {
-        const draft = inherited.draft || (inherited.nav && inherited.nav.draft) || null;
-        if (typeof draft === 'string' && draft.length > 0) runtime.promptDraftStash = draft;
+        const draft = typeof inherited.draft === 'string'
+          ? inherited.draft
+          : (inherited.nav && typeof inherited.nav.draft === 'string' ? inherited.nav.draft : null);
+        if (typeof draft === 'string') {
+          runtime.promptDraftStash = draft;
+          runtime.promptDraftInherited = true;
+        }
         if (inherited.nav) {
           runtime.promptInheritedNav = {
             id: inherited.nav.id,
@@ -224,6 +267,22 @@
             draft: inherited.nav.draft
           };
         }
+      }
+      if (inheritedVisual) {
+        runtime.visual.active = true;
+        runtime.visual.kind = inheritedVisual.kind || null;
+        runtime.visual.originalHref = typeof inheritedVisual.originalHref === 'string'
+          ? inheritedVisual.originalHref : null;
+        runtime.visual.createdLink = !!inheritedVisual.createdLink;
+        runtime.visual.titlePrefixed = !!inheritedVisual.titlePrefixed;
+        writeVisualHandoff({
+          owner: next,
+          active: true,
+          kind: runtime.visual.kind,
+          originalHref: runtime.visual.originalHref,
+          createdLink: runtime.visual.createdLink,
+          titlePrefixed: runtime.visual.titlePrefixed
+        });
       }
       publishDraftHandoff();
       return next;
@@ -234,7 +293,22 @@
       runtime.retired = true;
       runtime.retireReason = reason || null;
       if (runtime.visual && runtime.visual.active) {
-        try { applyVisualFlag({ on: false, kind: runtime.visual.kind }); } catch (err) { /* ignore */ }
+        const visualState = readVisualHandoff();
+        const ownsVisual = !visualState || typeof visualState.owner !== 'number'
+          || visualState.owner === runtime.generation;
+        if (ownsVisual) {
+          try { applyVisualFlag({ on: false, kind: runtime.visual.kind }); } catch (err) { /* ignore */ }
+          const vis = visibilityState();
+          if (vis.visible && vis.hasFocus) {
+            send({
+              type: MSG.VISIBILITY,
+              at: now(),
+              visibility: vis,
+              conversationId: currentConversationId(),
+              focused: true
+            });
+          }
+        }
       }
       try { stopPolling(); } catch (err) { /* ignore */ }
       for (const key of Object.keys(runtime.observers || {})) {
@@ -751,6 +825,11 @@
         setTitlePrefix(false, '●');
         runtime.visual.active = false;
         runtime.visual.kind = null;
+        const visualState = readVisualHandoff();
+        if (!visualState || typeof visualState.owner !== 'number'
+          || visualState.owner === runtime.generation) {
+          writeVisualHandoff({ owner: null, active: false });
+        }
         return;
       }
       const hadFavicon = originalFaviconHref() !== null;
@@ -758,6 +837,14 @@
       if (!hadFavicon && cfg.visual.titleFallback) setTitlePrefix(true, '●');
       runtime.visual.active = true;
       runtime.visual.kind = message.kind || STATE.DONE_UNREAD;
+      writeVisualHandoff({
+        owner: runtime.generation,
+        active: true,
+        kind: runtime.visual.kind,
+        originalHref: runtime.visual.originalHref,
+        createdLink: runtime.visual.createdLink,
+        titlePrefixed: runtime.visual.titlePrefixed
+      });
     }
 
     function clearVisualOnVisible() {
@@ -932,6 +1019,7 @@
       runtime.promptHistoryConversationId = conversationId || null;
       runtime.promptNav = null;
       runtime.promptDraftStash = null;
+      runtime.promptDraftInherited = false;
       runtime.promptInheritedNav = null;
       runtime.promptHistoryUserKeys = null;
       runtime.promptInserting = false;
@@ -945,12 +1033,17 @@
 
     function clearPromptDraftStash() {
       runtime.promptDraftStash = null;
+      runtime.promptDraftInherited = false;
       publishDraftHandoff();
     }
 
     function cancelInheritedNav() {
       if (!runtime.promptInheritedNav) return;
       runtime.promptInheritedNav = null;
+      if (runtime.promptDraftInherited) {
+        runtime.promptDraftStash = null;
+        runtime.promptDraftInherited = false;
+      }
       publishDraftHandoff();
     }
 
@@ -964,6 +1057,10 @@
       }
       if (typeof draft === 'string' && draft.length > 0 && draft !== current) {
         runtime.promptDraftStash = draft;
+        runtime.promptDraftInherited = false;
+      } else if (runtime.promptDraftInherited) {
+        runtime.promptDraftStash = null;
+        runtime.promptDraftInherited = false;
       }
       runtime.promptNav = null;
       runtime.promptInheritedNav = null;
@@ -997,6 +1094,12 @@
       runtime.promptHistoryEnabled = next;
       if (!next) {
         if (runtime.promptNav) exitPromptNavPreservingDraft(runtime.promptNav.editable);
+        if (runtime.promptInheritedNav) runtime.promptInheritedNav = null;
+        if (runtime.promptDraftInherited) {
+          runtime.promptDraftStash = null;
+          runtime.promptDraftInherited = false;
+        }
+        publishDraftHandoff();
         runtime.promptHistoryEntries = [];
         runtime.promptHistoryIds = {};
         runtime.promptHistoryBaseline = true;
@@ -1553,6 +1656,7 @@
           if (!ok) return false;
           runtime.promptNav.index = index;
           runtime.promptNav.id = entries[index].id;
+          publishDraftHandoff();
           preventPromptEvent(event);
           return true;
         }
@@ -1562,6 +1666,7 @@
           if (!ok) return false;
           runtime.promptNav.index = index;
           runtime.promptNav.id = entries[index].id;
+          publishDraftHandoff();
           preventPromptEvent(event);
           return true;
         }

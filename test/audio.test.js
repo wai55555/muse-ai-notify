@@ -129,5 +129,5 @@ test('a late sendMessage callback after timeout still reads runtime.lastError', 
   const before = reads;
   lastErrorValue = { message: 'Could not establish connection. Receiving end does not exist.' };
   lateCallback(undefined);
-  assert.ok(reads > before, 'lastError is read even after the timeout already settled');
+  assert.equal(reads, before + 1, 'the offscreen callback reads lastError even after timeout');
 });

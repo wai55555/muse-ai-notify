@@ -36,6 +36,7 @@
     SELECTOR_MISSING: 'selector-missing',
     DEAD_SHELL: 'dead-shell',
     TAB_GONE: 'tab-gone',
+    ORPHAN_DETECTED: 'orphan-detected',
     PROVIDER_UNAVAILABLE: 'provider-unavailable'
   });
 

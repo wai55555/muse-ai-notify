@@ -1660,7 +1660,7 @@ test('a late tabs.sendMessage callback after timeout still reads runtime.lastErr
   const before = reads;
   lastErrorValue = { message: 'Could not establish connection. Receiving end does not exist.' };
   pingCallback(undefined);
-  assert.ok(reads > before, 'lastError is read even after the timeout already settled');
+  assert.equal(reads, before + 1, 'the tabSend callback reads lastError even after timeout');
 });
 
 /* Fix tests: orphan generation reinjection and diagnostics */
@@ -1764,6 +1764,7 @@ test('unresolved orphan with missing generation retries after throttle and clear
   assert.equal(ctx.core.memory.tabOrphan[1].reason, 'missing-generation');
   assert.equal(ctx.core.memory.tabSnapshots[1], undefined, 'stale snapshot is not processed while orphan remains');
   assert.equal(ctx.core.memory.tabLastPing[1].code, 'ok');
+  assert.equal(ctx.core.memory.healthByTab[1].code, 'orphan-detected');
 
   ctx.clock.value += 100;
   await ctx.scan();
@@ -1771,6 +1772,7 @@ test('unresolved orphan with missing generation retries after throttle and clear
   assert.equal(ctx.core.memory.tabOrphan[1], undefined, 'recovery clears the orphan marker');
   assert.equal(ctx.core.memory.tabContentGeneration[1], 2);
   assert.ok(ctx.core.memory.tabSnapshots[1], 'recovered snapshot is processed normally');
+  assert.equal(ctx.core.memory.healthByTab[1], undefined, 'recovery clears the orphan health code');
 });
 
 test('orphan retry with an older generation does not lower the known generation', async () => {
@@ -1947,10 +1949,10 @@ test('notification clear and alarm get callbacks read runtime.lastError', async 
   await ctx.core.init();
   const beforeAlarm = reads;
   ctx.core.ensureScanAlarm();
-  assert.ok(reads > beforeAlarm, 'alarms.get callback reads lastError');
+  assert.equal(reads, beforeAlarm + 1, 'alarms.get callback reads lastError');
   const beforeClear = reads;
   await ctx.core.handleAlarm({ name: 'clear:muse:1:reply:test' });
-  assert.ok(reads > beforeClear, 'notifications.clear callback reads lastError');
+  assert.equal(reads, beforeClear + 1, 'notifications.clear callback reads lastError');
   void lastErrorValue;
 });
 
@@ -2014,4 +2016,104 @@ test('diagnostics expose orphanDetected and lastReinjectAt for active orphan ent
   assert.equal(entry.orphanReason, 'stale-generation');
   assert.ok(entry.lastReinjectAt >= 1_000_000);
   assert.equal(entry.reinjectCount, 1);
+});
+
+/* Fix tests: push snapshot validation, query failure, ping code, stale orphan retry */
+
+test('DOM snapshot push rejects stale or orphaned generation snapshots', async () => {
+  const ctx = setup({});
+  await ctx.core.init();
+  const fresh = snapshot({ contentGeneration: 5, at: 1000 });
+  await ctx.core.handleMessage(fresh, { tab: { id: 1, url: 'https://muse.ai/c/' + CONV } });
+  assert.equal(ctx.core.memory.tabContentGeneration[1], 5);
+  assert.equal(ctx.core.memory.tabSnapshots[1].at, 1000);
+  const metaBefore = JSON.stringify(ctx.core.memory.tabSnapshotMeta[1]);
+
+  const stale = snapshot({ contentGeneration: 3, at: 2000 });
+  await ctx.core.handleMessage(stale, { tab: { id: 1, url: 'https://muse.ai/c/' + CONV } });
+  assert.equal(ctx.core.memory.tabSnapshots[1].at, 1000, 'stale push snapshot is not processed');
+  assert.equal(JSON.stringify(ctx.core.memory.tabSnapshotMeta[1]), metaBefore);
+  assert.equal(ctx.core.memory.tabOrphan[1].reason, 'stale-generation');
+
+  ctx.core.memory.tabOrphan[1] = { at: 1, reason: 'missing-generation', generation: null };
+  const missing = snapshot({ contentGeneration: null, at: 3000 });
+  await ctx.core.handleMessage(missing, { tab: { id: 1, url: 'https://muse.ai/c/' + CONV } });
+  assert.equal(ctx.core.memory.tabSnapshots[1].at, 1000, 'missing generation is rejected while orphan is active');
+  assert.equal(JSON.stringify(ctx.core.memory.tabSnapshotMeta[1]), metaBefore);
+  assert.equal(ctx.core.memory.tabOrphan[1].reason, 'missing-generation');
+
+  const recovered = snapshot({ contentGeneration: 6, at: 4000 });
+  await ctx.core.handleMessage(recovered, { tab: { id: 1, url: 'https://muse.ai/c/' + CONV } });
+  assert.equal(ctx.core.memory.tabSnapshots[1].at, 4000, 'healthy generation push is processed');
+  assert.equal(ctx.core.memory.tabOrphan[1], undefined);
+  assert.equal(ctx.core.memory.tabContentGeneration[1], 6);
+  assert.equal(ctx.core.memory.tabSnapshotMeta[1].at > 0, true);
+});
+
+test('tabs.query failure does not wipe existing tab diagnostics', async () => {
+  const ctx = setup({});
+  await ctx.core.init();
+  ctx.core.memory.tabLastPing[1] = { at: 100, ok: true, code: 'ok', generation: 7 };
+  ctx.core.memory.tabContentGeneration[1] = 7;
+  ctx.core.memory.tabOrphan[1] = { at: 110, reason: 'stale-generation', generation: 6 };
+  ctx.core.memory.tabSnapshotMeta[1] = { at: 120, composerDetected: true, listContinuationAutoDisabled: false };
+  ctx.core.memory.reinjectAt[1] = 130;
+  ctx.core.memory.reinjectCount[1] = 2;
+  ctx.fake.chrome.tabs.query = async () => { throw new Error('query-failed'); };
+  await ctx.scan();
+  assert.equal(ctx.core.memory.tabLastPing[1].code, 'ok');
+  assert.equal(ctx.core.memory.tabContentGeneration[1], 7);
+  assert.equal(ctx.core.memory.tabOrphan[1].reason, 'stale-generation');
+  assert.equal(ctx.core.memory.tabSnapshotMeta[1].at, 120);
+  assert.equal(ctx.core.memory.reinjectAt[1], 130);
+  assert.equal(ctx.core.memory.reinjectCount[1], 2);
+});
+
+test('a ping response without a snapshot is recorded as no-snapshot, not ok', async () => {
+  const ctx = setup({
+    config: { driving: { reinjectAfterFailures: 9 } },
+    tabMessage: (tabId, message) => {
+      if (message.type === 'ping') return { ok: true };
+      if (message.type === 'probe-visibility') return { ok: true, visibility: { visible: false, hasFocus: false } };
+      return { ok: true };
+    }
+  });
+  await ctx.scan();
+  const entry = ctx.core.buildDiagnostics().tabs.find((item) => item.tabId === 1);
+  assert.equal(entry.lastPing.ok, false);
+  assert.equal(entry.lastPing.code, 'no-snapshot');
+});
+
+test('unresolved stale-generation orphan retries on a later scan after throttle', async () => {
+  let pingCount = 0;
+  const ctx = setup({
+    config: { driving: { reinjectSettleMs: 0, reinjectRetryMs: 10 } },
+    tabMessage: (tabId, message) => {
+      if (message.type === 'ping') {
+        pingCount += 1;
+        if (pingCount === 1) return { ok: true, snapshot: snapshot({ contentGeneration: 5 }) };
+        if (pingCount === 2) return { ok: true, snapshot: snapshot({ contentGeneration: 3 }) };
+        if (pingCount === 3) return { ok: true, snapshot: snapshot({ contentGeneration: 2 }) };
+        if (pingCount === 4) return { ok: true, snapshot: snapshot({ contentGeneration: 2 }) };
+        return { ok: true, snapshot: snapshot({ contentGeneration: 6 }) };
+      }
+      if (message.type === 'probe-visibility') return { ok: true, visibility: { visible: false, hasFocus: false } };
+      return { ok: true };
+    }
+  });
+  await ctx.scan();
+  assert.equal(ctx.core.memory.tabContentGeneration[1], 5);
+  ctx.clock.value += 100;
+  await ctx.scan();
+  assert.equal(ctx.core.memory.reinjectCount[1], 1);
+  assert.ok(ctx.core.memory.tabOrphan[1], 'stale retry keeps the orphan unresolved');
+  assert.equal(ctx.core.memory.tabContentGeneration[1], 5, 'known generation is not downgraded');
+  assert.equal(ctx.core.memory.healthByTab[1].code, 'orphan-detected');
+
+  ctx.clock.value += 100;
+  await ctx.scan();
+  assert.equal(ctx.core.memory.reinjectCount[1], 2, 'stale orphan is retried after throttle');
+  assert.equal(ctx.core.memory.tabOrphan[1], undefined);
+  assert.equal(ctx.core.memory.tabContentGeneration[1], 6);
+  assert.equal(ctx.core.memory.healthByTab[1], undefined);
 });
