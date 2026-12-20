@@ -55,6 +55,7 @@
       promptHistoryUserKeys: null,
       listContinuationEnabled: false,
       listContinuationDisabled: false,
+      listContinuationFailure: null,
       promptNav: null,
       promptDraftStash: null,
       promptDraftInherited: false,
@@ -68,6 +69,7 @@
 
     const GENERATION_ATTR = 'data-muse-ext-generation';
     const listenerCleanups = [];
+    const pendingListTimers = new Set();
 
     /* ------------------------------------------------------------------ */
     /* ------------------------------------------------------------------ */
@@ -331,6 +333,10 @@
         clearInterval(runtime.lifecycleTimer);
         runtime.lifecycleTimer = null;
       }
+      for (const timer of pendingListTimers) {
+        try { clearTimeout(timer); } catch (err) { /* ignore */ }
+      }
+      pendingListTimers.clear();
       while (listenerCleanups.length > 0) {
         const cleanup = listenerCleanups.pop();
         try { cleanup(); } catch (err) { /* ignore */ }
@@ -645,6 +651,7 @@
         learnedNames: Object.keys(runtime.learnedNames).length,
         contentGeneration: typeof runtime.generation === 'number' ? runtime.generation : null,
         listContinuationAutoDisabled: runtime.listContinuationDisabled === true,
+        listContinuationFailure: runtime.listContinuationFailure ? Object.assign({}, runtime.listContinuationFailure) : null,
         composerDetected: !!(dom.queryOne(doc, sel.composerRoot) || dom.queryOne(doc, sel.composerChrome)),
         healthCode: deadShell ? HEALTH_CODE.DEAD_SHELL : (messages.hasLog ? HEALTH_CODE.OK : HEALTH_CODE.SELECTOR_MISSING)
       };
@@ -2026,6 +2033,169 @@
       return info.text;
     }
 
+    function scheduleListTimer(fn, delay) {
+      const id = setTimeout(() => {
+        pendingListTimers.delete(id);
+        fn();
+      }, typeof delay === 'number' ? delay : 0);
+      pendingListTimers.add(id);
+      return id;
+    }
+
+    function recordListContinuationFailure(details) {
+      const raw = details && typeof details.readback === 'string' ? details.readback : '';
+      const readbackEmpty = details && typeof details.readbackEmpty === 'boolean'
+        ? details.readbackEmpty
+        : normalizeEditableText(raw).length === 0;
+      runtime.listContinuationFailure = {
+        at: now(),
+        path: details && details.path === 'exit' ? 'list-exit' : 'list-continue',
+        stage: details && details.stage === 'async' ? 'async-verify' : 'sync-verify',
+        method: details && details.method ? details.method : null,
+        readbackEmpty,
+        restored: !!(details && details.restored)
+      };
+    }
+
+    function failListContinuation(details) {
+      recordListContinuationFailure(details);
+      if (!runtime.listContinuationDisabled) {
+        runtime.listContinuationDisabled = true;
+        try { sendSnapshot('list-continuation-disabled', false); } catch (err) { /* ignore */ }
+      } else {
+        try { sendSnapshot('list-continuation-failure', false); } catch (err) { /* ignore */ }
+      }
+    }
+
+    function dispatchBeforeInputInsert(el, text) {
+      try {
+        let evt = null;
+        if (win && typeof win.InputEvent === 'function') {
+          evt = new win.InputEvent('beforeinput', {
+            bubbles: true,
+            cancelable: true,
+            inputType: 'insertText',
+            data: text
+          });
+        } else if (doc && typeof doc.createEvent === 'function') {
+          evt = doc.createEvent('Event');
+          if (evt && typeof evt.initEvent === 'function') evt.initEvent('beforeinput', true, true);
+          try { evt.inputType = 'insertText'; } catch (err) { /* ignore */ }
+          try { evt.data = text; } catch (err) { /* ignore */ }
+        } else {
+          evt = {
+            type: 'beforeinput',
+            bubbles: true,
+            cancelable: true,
+            inputType: 'insertText',
+            data: text,
+            defaultPrevented: false,
+            preventDefault() { this.defaultPrevented = true; },
+            stopPropagation() {}
+          };
+        }
+        if (!evt) return false;
+        try { if (evt.inputType === undefined) evt.inputType = 'insertText'; } catch (err) { /* ignore */ }
+        try { if (evt.data === undefined) evt.data = text; } catch (err) { /* ignore */ }
+        if (typeof el.dispatchEvent === 'function') el.dispatchEvent(evt);
+        return true;
+      } catch (err) {
+        return false;
+      }
+    }
+
+    function scheduleAsyncListVerify(state) {
+      const listCfg = (cfg && cfg.listContinuation) || {};
+      const delay = typeof listCfg.verifyDelayMs === 'number' ? listCfg.verifyDelayMs : 300;
+      scheduleListTimer(() => verifyContinueAsync(state), delay);
+    }
+
+    function verifyContinueAsync(state) {
+      if (!ensureActive()) return;
+      const actual = readEditableText(state.editable);
+      const actualNorm = normalizeForComparison(actual);
+      const expectedNorm = normalizeForComparison(state.expectedFinal);
+      if (actualNorm === expectedNorm) return;
+      if (expectedNorm && actualNorm.indexOf(expectedNorm) === 0) return;
+      const withNewlineNorm = normalizeForComparison(state.expectedWithNewline);
+      const draftNorm = normalizeForComparison(state.draftText);
+      const looksCorrupt = actualNorm.length === 0
+        || actualNorm === draftNorm
+        || actualNorm === withNewlineNorm
+        || (actualNorm.length > 0 && expectedNorm.indexOf(actualNorm) === 0);
+      if (!looksCorrupt) return;
+      const restored = restoreListDraft(state.editable, state.draftText, state.originalCaret);
+      failListContinuation({
+        path: 'continue',
+        stage: 'async',
+        method: state.method,
+        readback: actual,
+        restored
+      });
+    }
+
+    function runContinueAfterNewline(state) {
+      if (!ensureActive()) return;
+      if (!runtime.listContinuationEnabled) return;
+      const editable = state.editable;
+      const current = readEditableText(editable);
+      const currentNorm = normalizeForComparison(current);
+      const withNewlineNorm = normalizeForComparison(state.expectedWithNewline);
+      const expectedNorm = normalizeForComparison(state.expectedFinal);
+      if (currentNorm === expectedNorm) {
+        scheduleAsyncListVerify(state);
+        return;
+      }
+      if (currentNorm !== withNewlineNorm) return;
+
+      placeCaretAtOffset(editable, state.expectedCaret);
+      let method = 'exec-insert-text';
+      let readbackEmptySeen = false;
+      execInsertAtCaret(editable, state.markerText);
+      let actual = readEditableText(editable);
+      if (normalizeEditableText(actual).length === 0) readbackEmptySeen = true;
+      if (normalizeForComparison(actual) !== expectedNorm) {
+        if (normalizeForComparison(actual) !== withNewlineNorm) {
+          let rebased = false;
+          try { rebased = setEditableText(editable, state.expectedWithNewline); } catch (err) { rebased = false; }
+          if (rebased) placeCaretAtOffset(editable, state.expectedCaret);
+          actual = readEditableText(editable);
+          if (!rebased || normalizeForComparison(actual) !== withNewlineNorm) {
+            const restored = restoreListDraft(editable, state.draftText, state.originalCaret);
+            failListContinuation({
+              path: 'continue',
+              stage: 'sync',
+              method,
+              readback: actual,
+              readbackEmpty: readbackEmptySeen || normalizeEditableText(actual).length === 0,
+              restored
+            });
+            return;
+          }
+        }
+        method = 'beforeinput-insert-text';
+        placeCaretAtOffset(editable, state.expectedCaret);
+        dispatchBeforeInputInsert(editable, state.markerText);
+        actual = readEditableText(editable);
+        if (normalizeEditableText(actual).length === 0) readbackEmptySeen = true;
+      }
+      if (normalizeForComparison(actual) !== expectedNorm) {
+        const restored = restoreListDraft(editable, state.draftText, state.originalCaret);
+        failListContinuation({
+          path: 'continue',
+          stage: 'sync',
+          method,
+          readback: actual,
+          readbackEmpty: readbackEmptySeen || normalizeEditableText(actual).length === 0,
+          restored
+        });
+        return;
+      }
+      placeCaretAtOffset(editable, state.finalCaret);
+      state.method = method;
+      scheduleAsyncListVerify(state);
+    }
+
     function onListContinuationKeyDown(event) {
       if (!ensureActive()) return false;
       if (!runtime.listContinuationEnabled || runtime.listContinuationDisabled) return false;
@@ -2043,27 +2213,57 @@
         : null;
       if (!plan) return false;
       const draftText = readEditableText(editable);
-      const expected = listContinuationExpectedText(info, plan);
-      let ok = false;
       if (plan.type === 'continue') {
-        ok = execInsertAtCaret(editable, plan.insert);
-      } else if (plan.type === 'exit') {
-        ok = execDeleteBefore(editable, info.caret, plan.deleteBefore);
+        const markerText = plan.insert.charAt(0) === '\n' ? plan.insert.slice(1) : plan.insert;
+        const expectedWithNewline = info.text.slice(0, info.caret) + '\n' + info.text.slice(info.caret);
+        const expectedFinal = info.text.slice(0, info.caret) + '\n' + markerText + info.text.slice(info.caret);
+        const state = {
+          editable,
+          draftText,
+          info,
+          markerText,
+          expectedWithNewline,
+          expectedFinal,
+          originalCaret: info.caret,
+          expectedCaret: info.caret + 1,
+          finalCaret: info.caret + 1 + markerText.length,
+          method: null
+        };
+        const listCfg = (cfg && cfg.listContinuation) || {};
+        const markerDelay = typeof listCfg.markerDelayMs === 'number' ? listCfg.markerDelayMs : 0;
+        scheduleListTimer(() => runContinueAfterNewline(state), markerDelay);
+        return false;
       }
+      if (plan.type !== 'exit') return false;
+      const expected = listContinuationExpectedText(info, plan);
+      const ok = execDeleteBefore(editable, info.caret, plan.deleteBefore);
       const actual = readEditableText(editable);
       const matched = ok && normalizeForComparison(actual) === normalizeForComparison(expected);
       if (!matched) {
         const unchanged = normalizeForComparison(actual) === normalizeForComparison(draftText);
-        if (!runtime.listContinuationDisabled) {
-          runtime.listContinuationDisabled = true;
-          try { sendSnapshot('list-continuation-disabled', false); } catch (err) { /* ignore */ }
+        if (!unchanged) {
+          const restored = restoreListDraft(editable, draftText, info.caret);
+          failListContinuation({
+            path: 'exit',
+            stage: 'sync',
+            method: 'exec-delete',
+            readback: actual,
+            restored
+          });
+          if (!restored) {
+            preventPromptEvent(event);
+            return true;
+          }
+          return false;
         }
-        if (unchanged) return false;
-        const restored = restoreListDraft(editable, draftText, info.caret);
-        if (!restored) {
-          preventPromptEvent(event);
-          return true;
-        }
+        placeCaretAtOffset(editable, info.caret);
+        failListContinuation({
+          path: 'exit',
+          stage: 'sync',
+          method: 'exec-delete',
+          readback: actual,
+          restored: false
+        });
         return false;
       }
       preventPromptEvent(event);

@@ -1084,6 +1084,20 @@
       if (memory.snapshotErrors.length > 10) memory.snapshotErrors.length = 10;
     }
 
+    function sanitizeListContinuationFailure(raw) {
+      if (!raw || typeof raw !== 'object') return null;
+      const num = (v) => (typeof v === 'number' && isFinite(v) ? v : null);
+      const code = (v, allowed) => (typeof v === 'string' && allowed.indexOf(v) !== -1 ? v : null);
+      return {
+        at: num(raw.at),
+        path: code(raw.path, ['list-continue', 'list-exit']),
+        stage: code(raw.stage, ['sync-verify', 'async-verify']),
+        method: typeof raw.method === 'string' && /^[a-z][a-z0-9-]*$/.test(raw.method) ? raw.method : null,
+        readbackEmpty: raw.readbackEmpty === true,
+        restored: raw.restored === true
+      };
+    }
+
     async function handleSnapshot(tabId, snap) {
       if (!snap || snap.type !== MSG.DOM_SNAPSHOT) return;
       const tab = await tabGet(tabId);
@@ -1101,7 +1115,8 @@
         at: memory.tabSnapshotAt[tabId],
         composerDetected: typeof snap.composerDetected === 'boolean' ? snap.composerDetected : !!snap.hasComposer,
         listContinuationAutoDisabled: typeof snap.listContinuationAutoDisabled === 'boolean'
-          ? snap.listContinuationAutoDisabled : null
+          ? snap.listContinuationAutoDisabled : null,
+        listContinuationFailure: sanitizeListContinuationFailure(snap.listContinuationFailure)
       };
       noteGeneration(tabId, pushGeneration.generation);
 
@@ -2283,7 +2298,8 @@
               orphanReason: orphan ? orphan.reason : null,
               snapshotAt: meta ? meta.at : (memory.tabSnapshotAt[tabId] || null),
               composerDetected: meta ? meta.composerDetected : null,
-              listContinuationAutoDisabled: meta ? meta.listContinuationAutoDisabled : null
+              listContinuationAutoDisabled: meta ? meta.listContinuationAutoDisabled : null,
+              listContinuationFailure: meta ? (meta.listContinuationFailure || null) : null
             };
           });
         })(),

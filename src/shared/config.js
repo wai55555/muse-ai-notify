@@ -146,6 +146,11 @@
       maxIds: 500
     },
 
+    listContinuation: {
+      markerDelayMs: 0,
+      verifyDelayMs: 300
+    },
+
     thresholds: {
       defaultReplyMs: 0,
       defaultBackgroundMs: 0,

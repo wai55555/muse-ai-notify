@@ -38,8 +38,17 @@ function loadContent(doc, options) {
   const sandbox = createSandbox({ document: doc, window: fakeWindow, files: CONTENT_FILES });
   sandbox.chrome = fake.chrome;
   doc.defaultView = fakeWindow;
+  if (typeof fakeWindow.getComputedStyle !== 'function') {
+    fakeWindow.getComputedStyle = () => ({
+      lineHeight: '20px', fontSize: '16px', paddingTop: '0px', paddingBottom: '0px',
+      paddingLeft: '0px', paddingRight: '0px', width: '300px', whiteSpace: 'pre-wrap'
+    });
+  }
   const config = sandbox.Muse.config;
   if (opts.contentPollMs) config.driving.contentPollMs = opts.contentPollMs;
+  config.listContinuation = config.listContinuation || { markerDelayMs: 0, verifyDelayMs: 300 };
+  if (opts.markerDelayMs !== undefined) config.listContinuation.markerDelayMs = opts.markerDelayMs;
+  config.listContinuation.verifyDelayMs = opts.verifyDelayMs !== undefined ? opts.verifyDelayMs : 2;
   const runtime = sandbox.Muse.content.createRuntime({
     document: doc,
     window: fakeWindow,
@@ -62,6 +71,71 @@ function loadContent(doc, options) {
       for (const handler of windowListeners[type] || []) handler(event);
     }
   };
+}
+
+function installTextareaGeometry(doc, options) {
+  const opts = options || {};
+  const win = doc.defaultView;
+  const style = opts.style !== undefined ? opts.style : {
+    lineHeight: '20px', fontSize: '16px', paddingTop: '0px', paddingBottom: '0px',
+    paddingLeft: '0px', paddingRight: '0px', width: '300px', whiteSpace: 'pre-wrap'
+  };
+  if (win) win.getComputedStyle = () => style;
+  const lineHeightValue = opts.lineHeight !== undefined
+    ? opts.lineHeight
+    : (style && parseFloat(style.lineHeight) ? parseFloat(style.lineHeight) : 20);
+  const config = {
+    firstTop: opts.firstTop !== undefined ? opts.firstTop : 10,
+    cursorTop: opts.cursorTop !== undefined ? opts.cursorTop : 10,
+    lineHeight: lineHeightValue,
+    mirrorHeight: opts.mirrorHeight,
+    markerInvalid: !!opts.markerInvalid,
+    mirrorInvalid: !!opts.mirrorInvalid
+  };
+  doc.__mirrorConfig = config;
+  if (!doc.__mirrorStubbed) {
+    doc.__mirrorStubbed = true;
+    const originalCreate = doc.createElement.bind(doc);
+    doc.createElement = (tag) => {
+      const lower = String(tag).toLowerCase();
+      if (lower === 'div' && doc.__mirrorConfig) {
+        const node = h('div', {});
+        node.style = {};
+        node.getBoundingClientRect = () => {
+          const cfg = doc.__mirrorConfig;
+          if (cfg.mirrorInvalid) return { top: NaN, height: 0, width: 0 };
+          return {
+            top: cfg.firstTop,
+            height: cfg.mirrorHeight !== undefined ? cfg.mirrorHeight : cfg.lineHeight,
+            width: 100
+          };
+        };
+        return node;
+      }
+      if (lower === 'span' && doc.__mirrorConfig) {
+        const node = h('span', {}, ['\u200b']);
+        node.getBoundingClientRect = () => {
+          const cfg = doc.__mirrorConfig;
+          if (cfg.markerInvalid) return { top: NaN, height: 0, width: 0 };
+          return { top: cfg.cursorTop, height: cfg.lineHeight, width: 1 };
+        };
+        return node;
+      }
+      return originalCreate(tag);
+    };
+  }
+  return config;
+}
+
+function applyTextareaNewline(area) {
+  const at = area.selectionStart;
+  const end = area.selectionEnd;
+  area.value = area.value.slice(0, at) + '\n' + area.value.slice(end);
+  area.selectionStart = area.selectionEnd = at + 1;
+}
+
+async function settleListTimers() {
+  await new Promise((resolve) => setTimeout(resolve, 15));
 }
 
 test('returns only allow-listed snapshot fields (REQ-0.7)', () => {
@@ -620,6 +694,7 @@ test('prompt history refuses to enter with attachments and fails closed on inser
   area.selectionStart = 0;
   area.selectionEnd = 0;
   composer.appendChild(area);
+  installTextareaGeometry(doc);
   doc.execCommand = (command, ui, value) => {
     if (command !== 'insertText') return false;
     area.value = value;
@@ -911,7 +986,7 @@ function shiftEnter(target, extra) {
   return keyEvent('Enter', target, Object.assign({ shiftKey: true }, extra || {}));
 }
 
-test('list continuation inserts the next marker in a textarea and consumes the event', () => {
+test('list continuation keeps the default newline and inserts the marker afterwards', async () => {
   const doc = buildMuseDom({});
   const ctx = loadContent(doc);
   const area = addTextarea(doc, '- item');
@@ -922,9 +997,13 @@ test('list continuation inserts the next marker in a textarea and consumes the e
 
   ctx.runtime.setListContinuationEnabled(true);
   const event = shiftEnter(area);
-  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
-  assert.equal(event.defaultPrevented, true);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), false, 'the default newline is not prevented');
+  assert.equal(event.defaultPrevented, false);
+  applyTextareaNewline(area);
+  assert.equal(area.value, '- item\n', 'the default newline is inserted first');
+  await settleListTimers();
   assert.equal(area.value, '- item\n- ');
+  assert.equal(area.selectionStart, 9);
 });
 
 test('list continuation guards pass the key through untouched', () => {
@@ -979,7 +1058,7 @@ test('list continuation exit deletes an empty item and failure passes through', 
   assert.equal(area.value, '- item');
 });
 
-test('list continuation uses the contenteditable selection path', () => {
+test('list continuation uses the contenteditable selection path', async () => {
   const doc = buildMuseDom({});
   const ctx = loadContent(doc);
   ctx.runtime.setListContinuationEnabled(true);
@@ -1021,8 +1100,12 @@ test('list continuation uses the contenteditable selection path', () => {
   };
 
   const event = shiftEnter(editable);
-  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
-  assert.equal(event.defaultPrevented, true);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), false);
+  assert.equal(event.defaultPrevented, false);
+  textNode.nodeValue = '- item\n';
+  caretRange.startOffset = 7;
+  extendStart = 7;
+  await settleListTimers();
   assert.equal(editable.textContent, '- item\n- ');
 
   textNode.nodeValue = '- ';
@@ -1098,7 +1181,7 @@ test('list continuation reads settings at startup and follows storage changes', 
   assert.equal(ctx.runtime.runtime.listContinuationEnabled, false, 'onChanged disables it live');
 });
 
-test('list continuation keeps projection intact for element containers and block midpoints', () => {
+test('list continuation keeps projection intact for element containers and block midpoints', async () => {
   const doc = buildMuseDom({});
   const ctx = loadContent(doc);
   ctx.runtime.setListContinuationEnabled(true);
@@ -1126,8 +1209,15 @@ test('list continuation keeps projection intact for element containers and block
     return false;
   };
 
-  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(editable)), true,
-    'an element-container caret with content after it still resolves');
+  const continueEvent = shiftEnter(editable);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(continueEvent), false,
+    'an element-container caret with content after it schedules the marker after newline');
+  assert.equal(continueEvent.defaultPrevented, false);
+  const newlineNode = doc.createTextNode('\n');
+  editable.insertBefore(newlineNode, editable.childNodes[1]);
+  caret = { startContainer: editable, startOffset: 2, cloneRange() { return this; }, toString() { return ''; } };
+  await settleListTimers();
+  assert.equal(editable.textContent, '- \n- first');
 
   editable.textContent = '';
   editable.appendChild(h('div', {}, ['- first']));
@@ -1167,7 +1257,7 @@ test('list continuation refuses to delete when the range cannot be extended', ()
 
 /* Fix tests: list continuation read-back restore */
 
-test('list continuation restores the draft on a read-back mismatch and does not fire again', () => {
+test('list continuation restores the draft on a read-back mismatch and does not fire again', async () => {
   const doc = buildMuseDom({});
   const ctx = loadContent(doc);
   ctx.runtime.setListContinuationEnabled(true);
@@ -1192,10 +1282,17 @@ test('list continuation restores the draft on a read-back mismatch and does not 
   const event = shiftEnter(area);
   assert.equal(ctx.runtime.onListContinuationKeyDown(event), false);
   assert.equal(event.defaultPrevented, false, 'the key is handed back as a normal newline');
+  applyTextareaNewline(area);
+  await settleListTimers();
   assert.equal(area.value, '- item', 'the full draft is restored after an empty read-back');
   assert.equal(area.selectionStart, 6);
   assert.equal(area.selectionEnd, 6);
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, true, 'the tab disables continuation until reload');
+  const failure = ctx.runtime.runtime.listContinuationFailure;
+  assert.equal(failure.path, 'list-continue');
+  assert.equal(failure.stage, 'sync-verify');
+  assert.equal(failure.readbackEmpty, true);
+  assert.equal(failure.restored, true);
 
   const again = shiftEnter(area);
   assert.equal(ctx.runtime.onListContinuationKeyDown(again), false);
@@ -1363,6 +1460,7 @@ test('body present with no rect does not enter history', () => {
 /* Fix tests: prompt history draft stash transitions */
 
 function addHistoryArea(doc, text) {
+  installTextareaGeometry(doc);
   const composer = doc.querySelector('[data-hatch-composer-root]');
   const area = h('textarea', {});
   area.value = text || '';
@@ -1653,43 +1751,48 @@ test('the stash is kept when the input equals the preserved draft and the conten
 
 /* Fix tests: list continuation read-back edge cases */
 
-test('unchanged read-back disables continuation without a full restore', () => {
+test('unchanged exit read-back disables continuation without a full restore', () => {
   const doc = buildMuseDom({});
   const ctx = loadContent(doc);
   ctx.runtime.setListContinuationEnabled(true);
-  const area = addTextarea(doc, '- item');
+  const area = addTextarea(doc, '- ');
+  area.selectionStart = area.selectionEnd = 2;
   let inserts = 0;
+  let deletes = 0;
   doc.execCommand = (command) => {
-    if (command !== 'insertText') return false;
-    inserts += 1;
-    return true; // swallow the edit without changing the text
+    if (command === 'delete') { deletes += 1; return true; }
+    if (command === 'insertText') { inserts += 1; return true; }
+    return false;
   };
 
   const event = shiftEnter(area);
   assert.equal(ctx.runtime.onListContinuationKeyDown(event), false);
   assert.equal(event.defaultPrevented, false);
-  assert.equal(area.value, '- item');
-  assert.equal(area.selectionStart, 6);
-  assert.equal(area.selectionEnd, 6);
-  assert.equal(inserts, 1, 'no whole-text restore is attempted on an unchanged draft');
+  assert.equal(area.value, '- ');
+  assert.equal(area.selectionStart, 2);
+  assert.equal(area.selectionEnd, 2);
+  assert.equal(deletes, 1);
+  assert.equal(inserts, 0, 'no whole-text restore is attempted on an unchanged draft');
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure.path, 'list-exit');
+  assert.equal(ctx.runtime.runtime.listContinuationFailure.readbackEmpty, false);
 });
 
-test('failed draft restoration prevents the default newline', () => {
+test('failed exit restoration prevents the default newline', () => {
   const doc = buildMuseDom({});
   const ctx = loadContent(doc);
   ctx.runtime.setListContinuationEnabled(true);
-  const area = addTextarea(doc, '- item');
-  let backing = '- item';
+  const area = addTextarea(doc, '- item\n- ');
+  area.selectionStart = area.selectionEnd = 9;
+  let backing = '- item\n- ';
   let allowWrite = false;
   Object.defineProperty(area, 'value', {
     configurable: true,
     get() { return backing; },
     set(next) { if (allowWrite) backing = String(next); }
   });
-  doc.execCommand = (command, ui, value) => {
-    if (command !== 'insertText') return false;
-    if (value === '\n- ') {
+  doc.execCommand = (command) => {
+    if (command === 'delete') {
       allowWrite = true;
       area.value = '';
       allowWrite = false;
@@ -1700,48 +1803,37 @@ test('failed draft restoration prevents the default newline', () => {
 
   const event = shiftEnter(area);
   assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
-  assert.equal(event.defaultPrevented, true, 'the default newline is blocked when restoration fails');
+  assert.equal(event.defaultPrevented, true, 'the default newline is blocked when exit restoration fails');
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure.restored, false);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure.readbackEmpty, true);
 });
 
-test('read-back comparison absorbs paragraph newlines and line-end whitespace', () => {
+test('read-back comparison absorbs paragraph newlines and line-end whitespace', async () => {
   const doc = buildMuseDom({});
   const ctx = loadContent(doc);
   ctx.runtime.setListContinuationEnabled(true);
-  const composer = doc.querySelector('[data-hatch-composer-root]');
-  const editable = h('div', { contenteditable: 'true' }, ['- item']);
-  composer.appendChild(editable);
-  const textNode = editable.childNodes[0];
-  let display = '- item';
-  Object.defineProperty(editable, 'innerText', {
-    configurable: true,
-    get() { return display; },
-    set(next) { display = String(next); }
-  });
-  const range = { startContainer: textNode, startOffset: 6, collapsed: true, cloneRange() { return this; }, toString() { return ''; } };
-  ctx.fakeWindow.getSelection = () => ({
-    rangeCount: 1,
-    isCollapsed: true,
-    getRangeAt: () => range,
-    removeAllRanges() {},
-    addRange() {}
-  });
+  const area = addTextarea(doc, '- item');
   let inserts = 0;
   doc.execCommand = (command) => {
     if (command !== 'insertText') return false;
     inserts += 1;
-    display = '- item\n\n-';
+    area.value = '- item\n\n-';
     return true;
   };
 
-  const event = shiftEnter(editable);
-  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
-  assert.equal(event.defaultPrevented, true);
-  assert.equal(inserts, 1);
+  const event = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), false);
+  assert.equal(event.defaultPrevented, false);
+  applyTextareaNewline(area);
+  await settleListTimers();
+  assert.equal(inserts >= 1, true);
+  assert.equal(area.value, '- item\n\n-');
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
 });
 
-test('read-back comparison still rejects a real content difference', () => {
+test('read-back comparison still rejects a real content difference', async () => {
   const doc = buildMuseDom({});
   const ctx = loadContent(doc);
   ctx.runtime.setListContinuationEnabled(true);
@@ -1764,11 +1856,15 @@ test('read-back comparison still rejects a real content difference', () => {
   const event = shiftEnter(area);
   assert.equal(ctx.runtime.onListContinuationKeyDown(event), false);
   assert.equal(event.defaultPrevented, false);
+  applyTextareaNewline(area);
+  await settleListTimers();
   assert.equal(area.value, '- item', 'the real difference is treated as a mismatch and restored');
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure.path, 'list-continue');
+  assert.equal(ctx.runtime.runtime.listContinuationFailure.stage, 'sync-verify');
 });
 
-test('restoration returns the caret to the right point across contenteditable blocks', () => {
+test('restoration returns the caret to the right point across contenteditable blocks', async () => {
   const doc = buildMuseDom({});
   const ctx = loadContent(doc);
   ctx.runtime.setListContinuationEnabled(true);
@@ -1788,44 +1884,52 @@ test('restoration returns the caret to the right point across contenteditable bl
     addRange(range) { currentRange = range; }
   };
   ctx.fakeWindow.getSelection = () => selection;
-  doc.createRange = () => {
-    const range = {
-      startContainer: null,
-      startOffset: 0,
-      collapsed: true,
-      selectNodeContents(el) { this.startContainer = el; this.startOffset = 0; },
-      collapse() {},
-      setStart(node, offset) { this.startContainer = node; this.startOffset = offset; },
-      setEnd() {},
-      cloneRange() { return Object.assign({}, this); },
-      toString() { return ''; }
-    };
-    return range;
-  };
-  doc.execCommand = (command, ui, value) => {
-    if (command !== 'insertText') return false;
+  doc.createRange = () => ({
+    startContainer: null,
+    startOffset: 0,
+    collapsed: true,
+    selectNodeContents(el) { this.startContainer = el; this.startOffset = 0; },
+    collapse() {},
+    setStart(node, offset) { this.startContainer = node; this.startOffset = offset; },
+    setEnd() {},
+    cloneRange() { return Object.assign({}, this); },
+    toString() { return ''; }
+  });
+  const rebuild = (value) => {
     editable.textContent = '';
-    if (value === '\n- ') return true;
     for (const line of String(value).split('\n')) {
       const block = doc.createElement('div');
       block.appendChild(doc.createTextNode(line));
       editable.appendChild(block);
     }
+  };
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    if (value === '- ') {
+      editable.textContent = '';
+      return true;
+    }
+    rebuild(value);
     return true;
   };
 
   const event = shiftEnter(editable);
   assert.equal(ctx.runtime.onListContinuationKeyDown(event), false);
   assert.equal(event.defaultPrevented, false);
+  rebuild('- first\n- \nxy');
+  const thirdText = editable.children[2].childNodes[0];
+  currentRange = { startContainer: thirdText, startOffset: 0, collapsed: true, cloneRange() { return this; }, toString() { return ''; } };
+  await settleListTimers();
   assert.equal(editable.children.length, 2);
   const restoredSecondText = editable.children[1].childNodes[0];
   assert.equal(restoredSecondText.nodeValue, '- xy');
   assert.equal(currentRange.startContainer, restoredSecondText, 'caret lands in the second block');
   assert.equal(currentRange.startOffset, 2, 'caret offset counts the block newline');
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure.readbackEmpty, true);
 });
 
-test('contenteditable mismatch and empty read-back restore the draft', () => {
+test('contenteditable mismatch and empty read-back restore the draft', async () => {
   for (const corrupted of ['', 'corrupted']) {
     const doc = buildMuseDom({});
     const ctx = loadContent(doc);
@@ -1867,15 +1971,21 @@ test('contenteditable mismatch and empty read-back restore the draft', () => {
 
     const event = shiftEnter(editable);
     assert.equal(ctx.runtime.onListContinuationKeyDown(event), false, corrupted + ': passes through after restore');
-    assert.equal(event.defaultPrevented, false, corrupted + ': normal newline is allowed after restore');
+    assert.equal(event.defaultPrevented, false, corrupted + ': normal newline is allowed');
+    textNode.nodeValue = '- item\n';
+    currentRange = { startContainer: textNode, startOffset: 7, collapsed: true, cloneRange() { return this; }, toString() { return ''; } };
+    await settleListTimers();
     assert.equal(editable.textContent, '- item', corrupted + ': draft restored');
     assert.equal(currentRange.startContainer, textNode, corrupted + ': caret returns to the text node');
     assert.equal(currentRange.startOffset, 6, corrupted + ': caret offset restored');
     assert.equal(ctx.runtime.runtime.listContinuationDisabled, true, corrupted + ': tab disabled');
+    assert.equal(ctx.runtime.runtime.listContinuationFailure.path, 'list-continue');
+    assert.equal(ctx.runtime.runtime.listContinuationFailure.stage, 'sync-verify');
+    assert.equal(ctx.runtime.runtime.listContinuationFailure.readbackEmpty, corrupted === '');
   }
 });
 
-test('contenteditable restoration failure prevents the default newline', () => {
+test('contenteditable restoration failure records failure diagnostics without restoring', async () => {
   const doc = buildMuseDom({});
   const ctx = loadContent(doc);
   ctx.runtime.setListContinuationEnabled(true);
@@ -1889,18 +1999,18 @@ test('contenteditable restoration failure prevents the default newline', () => {
     get() { return display; },
     set() {}
   });
-  const range = { startContainer: textNode, startOffset: 6, collapsed: true, cloneRange() { return this; }, toString() { return ''; } };
+  let currentRange = { startContainer: textNode, startOffset: 6, collapsed: true, cloneRange() { return this; }, toString() { return ''; } };
   ctx.fakeWindow.getSelection = () => ({
-    rangeCount: 1,
+    get rangeCount() { return 1; },
+    getRangeAt: () => currentRange,
     isCollapsed: true,
-    getRangeAt: () => range,
     removeAllRanges() {},
-    addRange() {}
+    addRange(range) { currentRange = range; }
   });
   doc.createRange = () => ({
     selectNodeContents() {},
     collapse() {},
-    setStart() {},
+    setStart(node, offset) { this.startContainer = node; this.startOffset = offset; },
     cloneRange() { return this; },
     toString() { return ''; }
   });
@@ -1916,9 +2026,17 @@ test('contenteditable restoration failure prevents the default newline', () => {
   };
 
   const event = shiftEnter(editable);
-  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
-  assert.equal(event.defaultPrevented, true);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), false);
+  assert.equal(event.defaultPrevented, false);
+  textNode.nodeValue = '- item\n';
+  currentRange = { startContainer: textNode, startOffset: 7, collapsed: true, cloneRange() { return this; }, toString() { return ''; } };
+  await settleListTimers();
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+  const failure = ctx.runtime.runtime.listContinuationFailure;
+  assert.equal(failure.path, 'list-continue');
+  assert.equal(failure.stage, 'sync-verify');
+  assert.equal(failure.readbackEmpty, true);
+  assert.equal(failure.restored, false);
 });
 
 /* Fix tests: prompt history stash disable and re-entry coverage */
@@ -1995,7 +2113,7 @@ test('re-entry with a stash restores on Esc, including when the current input eq
 
 /* Fix tests: generation ownership and invalidation */
 
-test('a newer content script generation retires the old handlers and prevents double insertion', () => {
+test('a newer content script generation retires the old handlers and prevents double insertion', async () => {
   const doc = buildMuseDom({});
   const ctx = loadContent(doc);
   ctx.runtime.setListContinuationEnabled(true);
@@ -2027,9 +2145,11 @@ test('a newer content script generation retires the old handlers and prevents do
   assert.equal(ctx.runtime.runtime.retireReason, 'stale-generation');
 
   const secondEvent = shiftEnter(area);
-  assert.equal(second.onListContinuationKeyDown(secondEvent), true);
+  assert.equal(second.onListContinuationKeyDown(secondEvent), false);
+  assert.equal(secondEvent.defaultPrevented, false);
+  applyTextareaNewline(area);
+  await settleListTimers();
   assert.equal(area.value, '- item\n- ', 'only the newest generation inserts once');
-  assert.equal(secondEvent.defaultPrevented, true);
   second.stop();
 });
 
@@ -2060,7 +2180,7 @@ test('a content script with an invalidated extension context retires without tou
 
 /* Fix tests: auto-disable reset and diagnostics fields */
 
-test('toggling list continuation off and on clears the automatic disable', () => {
+test('toggling list continuation off and on clears the automatic disable', async () => {
   const doc = buildMuseDom({});
   const ctx = loadContent(doc);
   ctx.runtime.setListContinuationEnabled(true);
@@ -2068,7 +2188,7 @@ test('toggling list continuation off and on clears the automatic disable', () =>
   let swallow = true;
   doc.execCommand = (command, ui, value) => {
     if (command !== 'insertText') return false;
-    if (swallow) return true;
+    if (swallow) { swallow = false; return true; }
     const start = area.selectionStart;
     const end = area.selectionEnd;
     area.value = area.value.slice(0, start) + value + area.value.slice(end);
@@ -2076,13 +2196,17 @@ test('toggling list continuation off and on clears the automatic disable', () =>
     return true;
   };
   assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await settleListTimers();
+  assert.equal(area.value, '- item');
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
 
   ctx.runtime.setListContinuationEnabled(false);
   ctx.runtime.setListContinuationEnabled(true);
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
-  swallow = false;
-  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), true);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await settleListTimers();
   assert.equal(area.value, '- item\n- ');
 });
 
@@ -2248,9 +2372,11 @@ test('dispatch through document listeners does not double insert after a generat
   const event = shiftEnter(area);
   event.type = 'keydown';
   area.dispatchEvent(event);
+  assert.equal(event.defaultPrevented, false);
+  applyTextareaNewline(area);
+  await settleListTimers();
   assert.equal(area.value, '- item\n- ', 'only one generation inserts');
   assert.equal(area.value.split('\n').length, 2, 'no double marker');
-  assert.equal(event.defaultPrevented, true);
   assert.equal(ctx.runtime.runtime.retired, true);
   second.stop();
 });
@@ -2264,7 +2390,7 @@ test('popup-style storage toggle off and on clears list continuation auto-disabl
   let swallow = true;
   doc.execCommand = (command, ui, value) => {
     if (command !== 'insertText') return false;
-    if (swallow) return true;
+    if (swallow) { swallow = false; return true; }
     const start = area.selectionStart;
     const end = area.selectionEnd;
     area.value = area.value.slice(0, start) + value + area.value.slice(end);
@@ -2272,6 +2398,9 @@ test('popup-style storage toggle off and on clears list continuation auto-disabl
     return true;
   };
   assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await settleListTimers();
+  assert.equal(area.value, '- item');
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
 
   const settings = ctx.Muse.settings.defaults();
@@ -2286,7 +2415,9 @@ test('popup-style storage toggle off and on clears list continuation auto-disabl
   assert.equal(ctx.runtime.runtime.listContinuationEnabled, true);
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
   swallow = false;
-  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), true);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await settleListTimers();
   assert.equal(area.value, '- item\n- ');
   ctx.runtime.stop();
 });
@@ -2540,4 +2671,93 @@ test('fake DOM dispatch honors capture order and stopPropagation', () => {
   doc2.addEventListener('probe', () => stopped.push('capture-2'), true);
   child2.dispatchEvent({ type: 'probe' });
   assert.deepEqual(stopped, ['capture', 'capture-2'], 'stopPropagation blocks target and bubble but keeps same-node listeners');
+});
+
+/* Fix tests: C2 async verification, beforeinput fallback, and display line diagnostics */
+
+test('async verification restores the draft when the editor empties after marker insertion', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc, { verifyDelayMs: 20 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- secret item');
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    const start = area.selectionStart;
+    const end = area.selectionEnd;
+    area.value = area.value.slice(0, start) + value + area.value.slice(end);
+    area.selectionStart = area.selectionEnd = start + value.length;
+    if (value === '- ') {
+      setTimeout(() => {
+        area.value = '';
+        area.selectionStart = 0;
+        area.selectionEnd = 0;
+      }, 5);
+    }
+    return true;
+  };
+  const event = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), false);
+  applyTextareaNewline(area);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(area.value, '- secret item', 'the full draft is restored after async empty read-back');
+  assert.equal(area.selectionStart, 13);
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+  const failure = ctx.runtime.runtime.listContinuationFailure;
+  assert.equal(failure.path, 'list-continue');
+  assert.equal(failure.stage, 'async-verify');
+  assert.equal(failure.readbackEmpty, true);
+  assert.equal(failure.restored, true);
+  const snap = ctx.runtime.snapshot();
+  assert.equal(snap.listContinuationFailure.stage, 'async-verify');
+  assert.equal(JSON.stringify(snap).includes('secret item'), false);
+});
+
+test('async verification does not restore when the user kept editing after the marker', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc, { verifyDelayMs: 20 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    const start = area.selectionStart;
+    const end = area.selectionEnd;
+    area.value = area.value.slice(0, start) + value + area.value.slice(end);
+    area.selectionStart = area.selectionEnd = start + value.length;
+    return true;
+  };
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await new Promise((resolve) => setTimeout(resolve, 8));
+  assert.equal(area.value, '- item\n- ');
+  area.value += 'continued';
+  area.selectionStart = area.selectionEnd = area.value.length;
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(area.value, '- item\n- continued');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+});
+
+test('marker insertion falls back to synthetic beforeinput when execCommand fails', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  doc.execCommand = () => false;
+  let beforeInputSeen = null;
+  area.addEventListener('beforeinput', (event) => {
+    beforeInputSeen = { type: event.type, inputType: event.inputType, data: event.data };
+    if (event.inputType === 'insertText' && event.data === '- ') {
+      const start = area.selectionStart;
+      const end = area.selectionEnd;
+      area.value = area.value.slice(0, start) + event.data + area.value.slice(end);
+      area.selectionStart = area.selectionEnd = start + event.data.length;
+    }
+  });
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await settleListTimers();
+  assert.deepEqual(beforeInputSeen, { type: 'beforeinput', inputType: 'insertText', data: '- ' });
+  assert.equal(area.value, '- item\n- ');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
 });
