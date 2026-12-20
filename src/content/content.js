@@ -58,6 +58,7 @@
       listContinuationFailure: null,
       listUserSeq: 0,
       listPendingInsertions: [],
+      listSelfInserting: false,
       displayLineDiagnostic: null,
       promptNav: null,
       promptDraftStash: null,
@@ -1294,7 +1295,9 @@
     }
 
     function consumePendingInsertion(editable) {
+      if (runtime.listPendingInsertions.length === 0) return false;
       prunePendingInsertions();
+      if (runtime.listPendingInsertions.length === 0) return false;
       const norm = normalizeForComparison(readEditableText(editable));
       for (let i = 0; i < runtime.listPendingInsertions.length; i += 1) {
         const entry = runtime.listPendingInsertions[i];
@@ -1322,7 +1325,7 @@
         if (/(stop|停止|attach|添付|file|ファイル|model|モデル|mic|マイク|voice|音声|record|録音|image|画像|upload|アップロード)/i.test(label)) {
           return false;
         }
-        return /(^|[^a-z])(send|submit|送信)([^a-z]|$)/i.test(label) || /send|submit|送信/i.test(label);
+        return /(^|[^a-z])(send|submit|送信)([^a-z]|$)/i.test(label);
       } catch (err) {
         return false;
       }
@@ -1330,8 +1333,13 @@
 
     function runWithPromptInserting(fn) {
       const previous = runtime.promptInserting;
+      const previousList = runtime.listSelfInserting;
       runtime.promptInserting = true;
-      try { return fn(); } finally { runtime.promptInserting = previous; }
+      runtime.listSelfInserting = true;
+      try { return fn(); } finally {
+        runtime.promptInserting = previous;
+        runtime.listSelfInserting = previousList;
+      }
     }
 
     function userMessageSnapshot(items) {
@@ -1469,14 +1477,25 @@
       return String(raw).replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ');
     }
 
+    const ZERO_WIDTH_RE = /[\u200b\u200c\u200d\u2060\ufeff]/g;
+
+    function isEmptyReadback(text) {
+      return String(text || '').replace(ZERO_WIDTH_RE, '').trim().length === 0;
+    }
+
     function normalizeEditableText(text) {
-      return String(text || '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').replace(/\n+$/g, '');
+      return String(text || '')
+        .replace(/\r\n?/g, '\n')
+        .replace(/\u00a0/g, ' ')
+        .replace(ZERO_WIDTH_RE, '')
+        .replace(/\n+$/g, '');
     }
 
     function normalizeForComparison(text) {
       return String(text || '')
         .replace(/\r\n?/g, '\n')
         .replace(/\u00a0/g, ' ')
+        .replace(ZERO_WIDTH_RE, '')
         .split('\n')
         .map((line) => line.replace(/[ \t\u3000]+$/g, ''))
         .join('\n')
@@ -1488,6 +1507,7 @@
       return String(text || '')
         .replace(/\r\n?/g, '\n')
         .replace(/\u00a0/g, ' ')
+        .replace(ZERO_WIDTH_RE, '')
         .split('\n')
         .map((line) => line.replace(/[ \t\u3000]+$/g, ''))
         .join('\n');
@@ -2255,17 +2275,20 @@
 
     function onPromptHistoryInput(event) {
       if (!ensureActive()) return;
-      if (runtime.promptInserting) return;
+      const listSelf = runtime.listSelfInserting === true;
+      if (runtime.promptInserting && !listSelf) return;
       const found = findComposerEditable(event && event.target);
       if (!found) {
         if (runtime.promptNav) exitPromptNavPreservingDraft(runtime.promptNav.editable);
         else if (runtime.promptInheritedNav) cancelInheritedNav();
         return;
       }
-      const suppressed = consumePendingInsertion(found.editable);
-      if (!suppressed && event && typeof event.inputType === 'string'
-        && /^(delete|historyUndo|historyRedo|insertFrom|insertCompositionText|insertReplacementText|insertTranspose|insertText)/i.test(event.inputType)) {
-        noteUserOperation();
+      if (!listSelf) {
+        const suppressed = consumePendingInsertion(found.editable);
+        if (!suppressed && event && typeof event.inputType === 'string'
+          && /^(delete|historyUndo|historyRedo|insertFrom|insertCompositionText|insertReplacementText|insertTranspose|insertText)/i.test(event.inputType)) {
+          noteUserOperation();
+        }
       }
       if (runtime.promptNav) {
         exitPromptNavPreservingDraft(found.editable);
@@ -2607,7 +2630,7 @@
       const raw = details && typeof details.readback === 'string' ? details.readback : '';
       const readbackEmpty = details && typeof details.readbackEmpty === 'boolean'
         ? details.readbackEmpty
-        : normalizeEditableText(raw).length === 0;
+        : isEmptyReadback(raw);
       const reason = details && typeof details.reason === 'string' && /^[a-z][a-z0-9-]*$/.test(details.reason)
         ? details.reason
         : (details && details.restored ? 'corrupt-restored' : 'corrupt-unrestored');
@@ -2697,6 +2720,7 @@
       const actual = readEditableText(state.editable);
       const actualNorm = normalizeForComparison(actual);
       const expectedNorm = normalizeForComparison(state.expectedFinal);
+      const actualEmpty = isEmptyReadback(actual);
       if (actualNorm === expectedNorm) {
         clearSuccessFailure();
         return;
@@ -2724,47 +2748,84 @@
           }
           return;
         }
-        const looksCorruptPending = actualNorm.length === 0
+        const looksCorruptPending = actualEmpty
           || actualLineState === draftState
           || (actualNorm.length > 0 && expectedNorm.indexOf(actualNorm) === 0);
         if (!looksCorruptPending) {
-          clearSuccessFailure();
+          if (!(state.corruptionSeen && runtime.listContinuationFailure)) {
+            recordListContinuationFailure({
+              path: 'continue',
+              stage: 'async',
+              method: state.method,
+              readback: actual,
+              readbackEmpty: actualEmpty,
+              restored: false,
+              reason: 'unexpected-after-async'
+            });
+            try { sendSnapshot('list-continuation-mismatch', false); } catch (err) { /* ignore */ }
+          }
           return;
         }
         const restored = restoreListDraft(state.editable, state.draftText, state.originalCaret);
-        if (!(state.corruptionSeen && runtime.listContinuationFailure)) {
+        if (state.corruptionSeen && runtime.listContinuationFailure) {
+          runtime.listContinuationFailure.stage = 'async-verify';
+          runtime.listContinuationFailure.method = state.method || runtime.listContinuationFailure.method;
+          runtime.listContinuationFailure.reason = restored ? 'async-corrupt-restored' : 'async-corrupt-restore-failed';
+          runtime.listContinuationFailure.readbackEmpty = actualEmpty || runtime.listContinuationFailure.readbackEmpty === true;
+          runtime.listContinuationFailure.restored = restored;
+          if (!runtime.listContinuationDisabled) runtime.listContinuationDisabled = true;
+          try { sendSnapshot('list-continuation-failure-updated', false); } catch (err) { /* ignore */ }
+        } else {
           failListContinuation({
             path: 'continue',
             stage: 'async',
             method: state.method,
             readback: actual,
+            readbackEmpty: actualEmpty,
             restored,
             reason: restored ? 'async-corrupt-restored' : 'async-corrupt-restore-failed'
           });
-        } else if (!runtime.listContinuationDisabled) {
-          runtime.listContinuationDisabled = true;
-          try { sendSnapshot('list-continuation-disabled', false); } catch (err) { /* ignore */ }
         }
         return;
       }
-      const looksCorrupt = actualNorm.length === 0
+      const looksCorrupt = actualEmpty
         || actualLineState === draftState
         || actualLineState === withNewlineState
         || (actualNorm.length > 0 && expectedNorm.indexOf(actualNorm) === 0);
-      if (!looksCorrupt) return;
+      if (!looksCorrupt) {
+        if (!(state.corruptionSeen && runtime.listContinuationFailure)) {
+          recordListContinuationFailure({
+            path: 'continue',
+            stage: 'async',
+            method: state.method,
+            readback: actual,
+            readbackEmpty: actualEmpty,
+            restored: false,
+            reason: 'unexpected-after-async'
+          });
+          try { sendSnapshot('list-continuation-mismatch', false); } catch (err) { /* ignore */ }
+        }
+        return;
+      }
       const restored = restoreListDraft(state.editable, state.draftText, state.originalCaret);
-      if (!(state.corruptionSeen && runtime.listContinuationFailure)) {
+      if (state.corruptionSeen && runtime.listContinuationFailure) {
+        runtime.listContinuationFailure.stage = 'async-verify';
+        runtime.listContinuationFailure.method = state.method || runtime.listContinuationFailure.method;
+        runtime.listContinuationFailure.reason = restored ? 'async-corrupt-restored' : 'async-corrupt-restore-failed';
+        runtime.listContinuationFailure.readbackEmpty = actualEmpty || runtime.listContinuationFailure.readbackEmpty === true;
+        runtime.listContinuationFailure.restored = restored;
+        if (!runtime.listContinuationDisabled) runtime.listContinuationDisabled = true;
+        try { sendSnapshot('list-continuation-failure-updated', false); } catch (err) { /* ignore */ }
+      } else {
         failListContinuation({
           path: 'continue',
           stage: 'async',
           method: state.method,
           readback: actual,
+          readbackEmpty: actualEmpty,
           restored,
           reason: restored ? 'async-corrupt-restored' : 'async-corrupt-restore-failed'
         });
-      } else if (!runtime.listContinuationDisabled) {
-        runtime.listContinuationDisabled = true;
-        try { sendSnapshot('list-continuation-disabled', false); } catch (err) { /* ignore */ }
       }
     }
 
@@ -2787,11 +2848,13 @@
         scheduleAsyncListVerify(state);
         return;
       }
+      const listCfg = (cfg && cfg.listContinuation) || {};
+      const verifyDelay = typeof listCfg.verifyDelayMs === 'number' ? listCfg.verifyDelayMs : 300;
       const currentLineState = normalizeLineState(current);
       const withNewlineState = normalizeLineState(state.expectedWithNewline);
       const draftState = normalizeLineState(state.draftText);
       const expectedState = normalizeLineState(state.expectedFinal);
-      const readbackEmptyAtTimer = normalizeEditableText(current).length === 0;
+      const readbackEmptyAtTimer = isEmptyReadback(current);
       if (currentLineState !== withNewlineState) {
         const corruptAfterNewline = readbackEmptyAtTimer
           || currentLineState === draftState
@@ -2810,6 +2873,9 @@
           });
           return;
         }
+        state.method = 'default-newline';
+        state.pendingBeforeInput = false;
+        state.corruptionSeen = false;
         recordListContinuationFailure({
           path: 'continue',
           stage: 'sync',
@@ -2820,11 +2886,16 @@
           reason: 'unexpected-after-newline'
         });
         try { sendSnapshot('list-continuation-mismatch', false); } catch (err) { /* ignore */ }
+        prunePendingInsertions();
+        runtime.listPendingInsertions.push({
+          editable,
+          expectedNorm,
+          until: now() + verifyDelay + 1000
+        });
+        scheduleAsyncListVerify(state);
         return;
       }
 
-      const listCfg = (cfg && cfg.listContinuation) || {};
-      const verifyDelay = typeof listCfg.verifyDelayMs === 'number' ? listCfg.verifyDelayMs : 300;
       prunePendingInsertions();
       runtime.listPendingInsertions.push({
         editable,
@@ -2838,7 +2909,7 @@
       let corruptionEmpty = false;
       runWithPromptInserting(() => execInsertAtCaret(editable, state.markerText));
       let actual = readEditableText(editable);
-      if (normalizeEditableText(actual).length === 0) readbackEmptySeen = true;
+      if (isEmptyReadback(actual)) readbackEmptySeen = true;
       if (normalizeForComparison(actual) !== expectedNorm) {
         if (normalizeForComparison(actual) !== withNewlineNorm) {
           corruptionSeen = true;
@@ -2854,7 +2925,7 @@
               stage: 'sync',
               method,
               readback: actual,
-              readbackEmpty: readbackEmptySeen || normalizeEditableText(actual).length === 0,
+              readbackEmpty: readbackEmptySeen || isEmptyReadback(actual),
               restored
             });
             return;
@@ -2864,7 +2935,7 @@
         placeCaretAtOffset(editable, state.expectedCaret);
         const dispatch = runWithPromptInserting(() => dispatchBeforeInputInsert(editable, state.markerText));
         actual = readEditableText(editable);
-        if (normalizeEditableText(actual).length === 0) readbackEmptySeen = true;
+        if (isEmptyReadback(actual)) readbackEmptySeen = true;
         if (normalizeForComparison(actual) !== expectedNorm) {
           if (dispatch.prevented) {
             state.method = method;
@@ -2876,7 +2947,7 @@
                 stage: 'sync',
                 method,
                 readback: actual,
-                readbackEmpty: corruptionEmpty || normalizeEditableText(actual).length === 0,
+                readbackEmpty: corruptionEmpty || isEmptyReadback(actual),
                 restored: false
               });
             }
@@ -2889,7 +2960,7 @@
             stage: 'sync',
             method,
             readback: actual,
-            readbackEmpty: readbackEmptySeen || normalizeEditableText(actual).length === 0,
+            readbackEmpty: readbackEmptySeen || isEmptyReadback(actual),
             restored
           });
           return;

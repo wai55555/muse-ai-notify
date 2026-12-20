@@ -3662,7 +3662,10 @@ test('pending non-corrupt pending-branch representation is kept without restore 
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.equal(area.value, '- item\n  -');
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
-  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+  const failure = ctx.runtime.runtime.listContinuationFailure;
+  assert.ok(failure, 'unexpected non-corrupt async representation is recorded');
+  assert.equal(failure.reason, 'unexpected-after-async');
+  assert.equal(failure.stage, 'async-verify');
 });
 
 test('mirror copies writing mode styles and records width, scrollbar, transform diagnostics', () => {
@@ -3779,8 +3782,9 @@ test('non-corrupt host transformation after newline records a diagnostic without
   assert.equal(area.value, '- item\n  * ');
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
   const failure = ctx.runtime.runtime.listContinuationFailure;
+  assert.equal(failure.stage, 'async-verify');
   assert.equal(failure.method, 'default-newline');
-  assert.equal(failure.reason, 'unexpected-after-newline');
+  assert.equal(failure.reason, 'unexpected-after-async');
   assert.equal(failure.readbackEmpty, false);
   assert.equal(failure.restored, false);
 });
@@ -3788,7 +3792,8 @@ test('non-corrupt host transformation after newline records a diagnostic without
 test('non-send composer button clicks and untrusted clicks do not cancel verification', async () => {
   for (const row of [
     { label: 'Attach file', isTrusted: true },
-    { label: 'Send', isTrusted: false }
+    { label: 'Send', isTrusted: false },
+    { label: 'Resend', isTrusted: true }
   ]) {
     const doc = buildMuseDom({ messages: [{ id: 'u1', role: 'user', text: 'alpha' }] });
     const ctx = loadContent(doc, { verifyDelayMs: 40 });
@@ -3963,4 +3968,184 @@ test('expired pending insertion entries are pruned when registering a new contin
   applyTextareaNewline(area);
   await new Promise((resolve) => setTimeout(resolve, 30));
   assert.equal(ctx.runtime.runtime.listPendingInsertions.length, 1, 'expired entry is pruned on registration');
+});
+
+/* Fix tests: empty-equivalent readbacks, send label boundaries, self-insert nav exit, diagnostics */
+
+test('whitespace-only readback after default newline restores and disables like empty', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  area.value = '   ';
+  area.selectionStart = area.selectionEnd = area.value.length;
+  await settleListTimers();
+  assert.equal(area.value, '- item');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+  const failure = ctx.runtime.runtime.listContinuationFailure;
+  assert.equal(failure.method, 'default-newline');
+  assert.equal(failure.reason, 'corrupt-after-newline-restored');
+  assert.equal(failure.readbackEmpty, true);
+});
+
+test('whitespace-only and zero-width async readbacks restore and disable', async () => {
+  for (const blank of ['   ', '\u200b\u200c\u200d\ufeff']) {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc, { verifyDelayMs: 25 });
+    ctx.runtime.setListContinuationEnabled(true);
+    const area = addTextarea(doc, '- item');
+    stubTextareaExec(doc, area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+    applyTextareaNewline(area);
+    await new Promise((resolve) => setTimeout(resolve, 8));
+    assert.equal(area.value, '- item\n- ');
+    area.value = blank;
+    area.selectionStart = area.selectionEnd = blank.length;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(area.value, '- item', JSON.stringify(blank));
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, true, JSON.stringify(blank));
+    const failure = ctx.runtime.runtime.listContinuationFailure;
+    assert.equal(failure.stage, 'async-verify');
+    assert.equal(failure.reason, 'async-corrupt-restored');
+    assert.equal(failure.readbackEmpty, true);
+  }
+});
+
+test('self marker insertion exits prompt history navigation without recording a user edit', async () => {
+  const doc = buildMuseDom({ messages: [{ id: 'u1', role: 'user', text: '- item' }] });
+  const ctx = loadContent(doc);
+  ctx.runtime.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.setListContinuationEnabled(true);
+  ctx.runtime.snapshot();
+  installTextareaGeometry(doc);
+  const area = addTextarea(doc, 'draft');
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', area)), true);
+  assert.equal(area.value, '- item');
+  assert.notEqual(ctx.runtime.runtime.promptNav, null);
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    const start = area.selectionStart;
+    const end = area.selectionEnd;
+    area.value = area.value.slice(0, start) + value + area.value.slice(end);
+    area.selectionStart = area.selectionEnd = start + value.length;
+    area.dispatchEvent({
+      type: 'input', target: area, inputType: 'insertText', data: value,
+      preventDefault() {}, stopPropagation() {}
+    });
+    return true;
+  };
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await settleListTimers();
+  assert.equal(area.value, '- item\n- ');
+  assert.equal(ctx.runtime.runtime.promptNav, null, 'list marker insertion exits history browsing');
+  assert.equal(ctx.runtime.runtime.promptDraftStash, 'draft');
+  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+  ctx.runtime.stop();
+});
+
+test('unexpected newline transformation schedules async verification that catches later empty input', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc, { verifyDelayMs: 40 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  area.value = '- item\n  * ';
+  area.selectionStart = area.selectionEnd = area.value.length;
+  await new Promise((resolve) => setTimeout(resolve, 8));
+  assert.equal(ctx.runtime.runtime.listContinuationFailure.reason, 'unexpected-after-newline');
+  area.value = '';
+  area.selectionStart = area.selectionEnd = 0;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(area.value, '- item');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+  const failure = ctx.runtime.runtime.listContinuationFailure;
+  assert.equal(failure.stage, 'async-verify');
+  assert.equal(failure.reason, 'async-corrupt-restored');
+  assert.equal(failure.readbackEmpty, true);
+});
+
+test('unexpected newline transformation clears stale diagnostic when completion arrives later', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc, { verifyDelayMs: 40 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  area.value = '- item\n  * ';
+  area.selectionStart = area.selectionEnd = area.value.length;
+  await new Promise((resolve) => setTimeout(resolve, 8));
+  assert.equal(ctx.runtime.runtime.listContinuationFailure.reason, 'unexpected-after-newline');
+  area.value = '- item\n- ';
+  area.selectionStart = area.selectionEnd = area.value.length;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(area.value, '- item\n- ');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+});
+
+test('async restore updates the earlier sync corruption diagnostic to the final result', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc, { verifyDelayMs: 25 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  let calls = 0;
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    calls += 1;
+    if (calls === 1) {
+      area.value = '';
+      area.selectionStart = area.selectionEnd = 0;
+      return true;
+    }
+    const start = area.selectionStart;
+    const end = area.selectionEnd;
+    area.value = area.value.slice(0, start) + value + area.value.slice(end);
+    area.selectionStart = area.selectionEnd = start + value.length;
+    return true;
+  };
+  area.addEventListener('beforeinput', (event) => {
+    if (event.inputType === 'insertText' && event.data === '- ') {
+      event.preventDefault();
+      setTimeout(() => {
+        area.value = '';
+        area.selectionStart = area.selectionEnd = 0;
+      }, 8);
+    }
+  });
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(area.value, '- item');
+  const failure = ctx.runtime.runtime.listContinuationFailure;
+  assert.ok(failure);
+  assert.equal(failure.stage, 'async-verify');
+  assert.equal(failure.reason, 'async-corrupt-restored');
+  assert.equal(failure.readbackEmpty, true);
+  assert.equal(failure.restored, true);
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+});
+
+test('input handling does not read the full text when no pending insertion exists', () => {
+  const doc = buildMuseDom({ messages: [] });
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '');
+  let backing = 'long draft text';
+  let reads = 0;
+  Object.defineProperty(area, 'value', {
+    configurable: true,
+    get() { reads += 1; return backing; },
+    set(next) { backing = String(next); }
+  });
+  ctx.runtime.onPromptHistoryInput({ target: area, inputType: 'insertText', data: 'x' });
+  assert.equal(reads, 0, 'no full text read occurs when the pending list is empty');
 });
