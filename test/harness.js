@@ -126,22 +126,50 @@ class FakeNode {
     child.parentElement = null;
     return child;
   }
-  addEventListener(type, handler) {
+  addEventListener(type, handler, capture) {
     if (!this.listeners[type]) this.listeners[type] = [];
-    this.listeners[type].push(handler);
+    this.listeners[type].push({ handler, capture: !!capture });
   }
-  removeEventListener(type, handler) {
+  removeEventListener(type, handler, capture) {
     if (!this.listeners[type]) return;
-    this.listeners[type] = this.listeners[type].filter((item) => item !== handler);
+    const wantedCapture = !!capture;
+    this.listeners[type] = this.listeners[type].filter((item) => !(
+      item.handler === handler && item.capture === wantedCapture
+    ));
   }
   dispatchEvent(event) {
     const evt = event || {};
     evt.target = evt.target || this;
+    let propagationStopped = false;
+    const originalStop = typeof evt.stopPropagation === 'function' ? evt.stopPropagation : null;
+    try {
+      evt.stopPropagation = function stopPropagation() {
+        propagationStopped = true;
+        if (originalStop) originalStop.call(evt);
+      };
+    } catch (err) { /* ignore */ }
+    const path = [];
     let node = this;
     while (node) {
-      const handlers = node.listeners[evt.type] || [];
-      for (const handler of handlers.slice()) handler.call(node, evt);
+      path.push(node);
       node = node.parentElement;
+    }
+    const invoke = (target, captureOnly, targetPhase) => {
+      const handlers = (target.listeners[evt.type] || []).slice();
+      let stopped = false;
+      for (const entry of handlers) {
+        if (!targetPhase && entry.capture !== captureOnly) continue;
+        entry.handler.call(target, evt);
+        if (propagationStopped) stopped = true;
+      }
+      return stopped;
+    };
+    for (let i = path.length - 1; i >= 1; i -= 1) {
+      if (invoke(path[i], true, false)) return true;
+    }
+    if (invoke(path[0], false, true)) return true;
+    for (let i = 1; i < path.length; i += 1) {
+      if (invoke(path[i], false, false)) return true;
     }
     return true;
   }
@@ -323,7 +351,7 @@ function createDocument(options) {
   doc.listeners = {};
   doc.addListenerHooks = true;
   const originalAdd = doc.addEventListener.bind(doc);
-  doc.addEventListener = (type, handler) => originalAdd(type, handler);
+  doc.addEventListener = (type, handler, capture) => originalAdd(type, handler, capture);
   doc.queryText = (selector) => (doc.querySelector(selector) ? doc.querySelector(selector).textContent : null);
   return doc;
 }
@@ -502,7 +530,13 @@ function createFakeChrome(options) {
     local: wrapStorage(createStorageArea(opts.local), 'local'),
     session: wrapStorage(createStorageArea(opts.session), 'session')
   };
-  storage.onChanged = { addListener: (fn) => storageListeners.push(fn) };
+  storage.onChanged = {
+    addListener: (fn) => storageListeners.push(fn),
+    removeListener: (fn) => {
+      const idx = storageListeners.indexOf(fn);
+      if (idx >= 0) storageListeners.splice(idx, 1);
+    }
+  };
   storage._emit = emitStorageChange;
   const scriptQueue = (opts.scriptResults || []).slice();
 
@@ -528,7 +562,13 @@ function createFakeChrome(options) {
         }
         return undefined;
       },
-      onMessage: { addListener: (fn) => listeners.message.push(fn) },
+      onMessage: {
+        addListener: (fn) => listeners.message.push(fn),
+        removeListener: (fn) => {
+          const idx = listeners.message.indexOf(fn);
+          if (idx >= 0) listeners.message.splice(idx, 1);
+        }
+      },
       onInstalled: { addListener: (fn) => listeners.installed.push(fn) },
       onStartup: { addListener: (fn) => listeners.startup.push(fn) },
       onConnect: { addListener: () => {} }

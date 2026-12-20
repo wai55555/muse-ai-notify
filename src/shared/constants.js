@@ -36,6 +36,7 @@
     SELECTOR_MISSING: 'selector-missing',
     DEAD_SHELL: 'dead-shell',
     TAB_GONE: 'tab-gone',
+    ORPHAN_DETECTED: 'orphan-detected',
     PROVIDER_UNAVAILABLE: 'provider-unavailable'
   });
 
@@ -119,6 +120,7 @@
     SUPPRESS_LOG: 'suppressLog',
     SUPPRESSED_APPROVALS: 'suppressedApprovals',
     AUTO_APPROVE_DISCARDABLE: 'autoApproveDiscardableTabs',
+    TAB_DIAGNOSTICS: 'tabDiagnostics',
     LEADER: 'leaderStamp'
   });
 

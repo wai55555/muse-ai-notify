@@ -72,10 +72,10 @@
         }, timeoutMs);
         try {
           chromeApi.runtime.sendMessage(message, (response) => {
+            const lastError = chromeApi.runtime.lastError;
             if (settled) return;
             settled = true;
             clearTimeout(timer);
-            const lastError = chromeApi.runtime.lastError;
             if (lastError) {
               reject(new Error('offscreen-error'));
               return;

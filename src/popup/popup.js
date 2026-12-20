@@ -458,12 +458,14 @@
       tabList.appendChild(el('li', { className: 'muted', text: tr('noTabs') }));
     }
     for (const tab of tabs) {
-      const healthLabel = Muse.i18n.t('health.' + tab.health, null, lang);
+      const healthLabel = tab.discarded
+        ? Muse.i18n.t('health.discarded', null, lang)
+        : Muse.i18n.t('health.' + tab.health, null, lang);
       const dot = el('span', {
-        className: tab.health === 'ok' ? 'state-running' : 'state-bad',
+        className: tab.health === 'ok' && !tab.discarded ? 'state-running' : 'state-bad',
         text: '●'
       });
-      const advice = tab.health === 'tab-gone' || tab.health === 'provider-unavailable'
+      const advice = !tab.discarded && (tab.health === 'tab-gone' || tab.health === 'provider-unavailable')
         ? tr('tabAdvice')
         : '';
       const route = tr('tabRoute', { route: tab.route || 'none' });

@@ -24,6 +24,10 @@ function loadContent(doc, options) {
       if (!windowListeners[type]) windowListeners[type] = [];
       windowListeners[type].push(handler);
     },
+    removeEventListener(type, handler) {
+      if (!windowListeners[type]) return;
+      windowListeners[type] = windowListeners[type].filter((item) => item !== handler);
+    },
     postMessage(message) { sent.push(message); },
     MutationObserver: class MutationObserver {
       constructor() {}
@@ -1987,4 +1991,553 @@ test('re-entry with a stash restores on Esc, including when the current input eq
     assert.equal(ctx.runtime.runtime.promptDraftStash, null);
     assert.equal(esc.defaultPrevented, true);
   }
+});
+
+/* Fix tests: generation ownership and invalidation */
+
+test('a newer content script generation retires the old handlers and prevents double insertion', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+
+  ctx.runtime.start();
+  const firstGeneration = ctx.runtime.runtime.generation;
+  assert.equal(firstGeneration, 1);
+  assert.equal(doc.documentElement.getAttribute('data-muse-ext-generation'), '1');
+
+  const second = ctx.Muse.content.createRuntime({
+    document: doc,
+    window: ctx.fakeWindow,
+    chrome: ctx.chrome,
+    now: () => ctx.clock.value,
+    config: ctx.Muse.config
+  });
+  second.setListContinuationEnabled(true);
+  second.start();
+  assert.equal(second.runtime.generation, 2);
+  assert.equal(doc.documentElement.getAttribute('data-muse-ext-generation'), '2');
+
+  const firstEvent = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(firstEvent), false, 'the old generation no longer handles keys');
+  assert.equal(firstEvent.defaultPrevented, false);
+  assert.equal(area.value, '- item');
+  assert.equal(ctx.runtime.runtime.retired, true);
+  assert.equal(ctx.runtime.runtime.retireReason, 'stale-generation');
+
+  const secondEvent = shiftEnter(area);
+  assert.equal(second.onListContinuationKeyDown(secondEvent), true);
+  assert.equal(area.value, '- item\n- ', 'only the newest generation inserts once');
+  assert.equal(secondEvent.defaultPrevented, true);
+  second.stop();
+});
+
+test('a content script with an invalidated extension context retires without touching drafts', () => {
+  const doc = buildMuseDom({
+    messages: [{ id: 'u1', role: 'user', text: 'alpha' }]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.setListContinuationEnabled(true);
+  ctx.runtime.snapshot();
+  const editable = addEditable(doc, 'original draft');
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), true);
+  editable.textContent = 'edited';
+  ctx.runtime.onPromptHistoryInput({ target: editable });
+  assert.equal(ctx.runtime.runtime.promptDraftStash, 'original draft');
+
+  ctx.chrome.runtime.id = '';
+  const before = editable.textContent;
+  assert.equal(ctx.runtime.ensureActive(), false);
+  assert.equal(ctx.runtime.runtime.retired, true);
+  assert.equal(ctx.runtime.runtime.retireReason, 'invalidated');
+  assert.equal(editable.textContent, before, 'retiring does not modify the editor');
+  assert.equal(ctx.runtime.runtime.promptDraftStash, 'original draft', 'retiring keeps the preserved draft');
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('Escape', editable)), false, 'retired handlers do nothing');
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(editable)), false);
+});
+
+/* Fix tests: auto-disable reset and diagnostics fields */
+
+test('toggling list continuation off and on clears the automatic disable', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  let swallow = true;
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    if (swallow) return true;
+    const start = area.selectionStart;
+    const end = area.selectionEnd;
+    area.value = area.value.slice(0, start) + value + area.value.slice(end);
+    area.selectionStart = area.selectionEnd = start + value.length;
+    return true;
+  };
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+
+  ctx.runtime.setListContinuationEnabled(false);
+  ctx.runtime.setListContinuationEnabled(true);
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+  swallow = false;
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), true);
+  assert.equal(area.value, '- item\n- ');
+});
+
+test('snapshot reports generation, auto-disable, composer detection, and no body text', () => {
+  const doc = buildMuseDom({
+    messages: [{ id: 'u1', role: 'user', text: 'secret prompt body' }]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.start();
+  ctx.runtime.runtime.listContinuationDisabled = true;
+  const snap = ctx.runtime.snapshot();
+  assert.equal(typeof snap.contentGeneration, 'number');
+  assert.equal(snap.listContinuationAutoDisabled, true);
+  assert.equal(snap.composerDetected, true);
+  assert.equal(JSON.stringify(snap).includes('secret prompt body'), false);
+
+  const noComposer = buildMuseDom({ composer: false });
+  const ctx2 = loadContent(noComposer);
+  assert.equal(ctx2.runtime.snapshot().composerDetected, false);
+});
+
+/* Fix tests: generation draft handoff, visual retirement, real dispatch, storage toggle */
+
+test('draft is restored across a content script generation change via Esc and Down without leaking it', async () => {
+  const doc = buildMuseDom({
+    messages: [
+      { id: 'u1', role: 'user', text: 'alpha' },
+      { id: 'u2', role: 'user', text: 'beta' }
+    ]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const editable = addEditable(doc, 'original draft');
+  editable.selectionStart = 0;
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), true);
+  assert.equal(editable.textContent, 'beta');
+
+  const second = ctx.Muse.content.createRuntime({
+    document: doc,
+    window: ctx.fakeWindow,
+    chrome: ctx.chrome,
+    now: () => ctx.clock.value,
+    config: ctx.Muse.config
+  });
+  second.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  second.setPromptHistoryEnabled(true);
+  assert.equal(second.runtime.promptDraftStash, 'original draft');
+
+  const esc = keyEvent('Escape', editable);
+  assert.equal(second.onPromptHistoryKeyDown(esc), true);
+  assert.equal(editable.textContent, 'original draft');
+  assert.equal(second.runtime.promptNav, null);
+  assert.equal(second.runtime.promptDraftStash, null);
+  assert.equal(esc.defaultPrevented, true);
+
+  // No draft body appears in DOM attributes, storage, SW messages, or diagnostics.
+  const attributeValues = [];
+  const attrs = doc.documentElement.attributes;
+  if (attrs && typeof attrs.forEach === 'function') attrs.forEach((value) => attributeValues.push(String(value)));
+  assert.equal(attributeValues.join('|').includes('original draft'), false);
+  assert.equal(JSON.stringify(ctx.fake.storage.local._data()).includes('original draft'), false);
+  assert.equal(JSON.stringify(ctx.fake.storage.session._data()).includes('original draft'), false);
+  assert.equal(JSON.stringify(ctx.chromeMessages).includes('original draft'), false);
+  assert.equal(JSON.stringify(second.snapshot()).includes('original draft'), false);
+  second.stop();
+});
+
+test('Down after a generation change restores the inherited browsing draft', async () => {
+  const doc = buildMuseDom({
+    messages: [
+      { id: 'u1', role: 'user', text: 'alpha' },
+      { id: 'u2', role: 'user', text: 'beta' }
+    ]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const editable = addEditable(doc, 'original draft');
+  editable.selectionStart = 0;
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), true);
+  assert.equal(editable.textContent, 'beta');
+
+  const second = ctx.Muse.content.createRuntime({
+    document: doc,
+    window: ctx.fakeWindow,
+    chrome: ctx.chrome,
+    now: () => ctx.clock.value,
+    config: ctx.Muse.config
+  });
+  second.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  second.setPromptHistoryEnabled(true);
+
+  const down = keyEvent('ArrowDown', editable);
+  assert.equal(second.onPromptHistoryKeyDown(down), true);
+  assert.equal(editable.textContent, 'original draft');
+  assert.equal(second.runtime.promptNav, null);
+  assert.equal(second.runtime.promptDraftStash, null);
+  assert.equal(down.defaultPrevented, true);
+  second.stop();
+});
+
+test('visual flag is restored when an old generation retires and focus checks the generation', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  ctx.runtime.applyVisualFlag({ on: true, kind: 'done-unread' });
+  const titleNode = doc.querySelector('title').firstChild;
+  assert.equal(titleNode.nodeValue.indexOf('●'), 0);
+
+  const second = ctx.Muse.content.createRuntime({
+    document: doc,
+    window: ctx.fakeWindow,
+    chrome: ctx.chrome,
+    now: () => ctx.clock.value,
+    config: ctx.Muse.config
+  });
+  second.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  const before = ctx.chromeMessages.length;
+  doc.dispatchEvent({ type: 'focus', target: doc, preventDefault() {}, stopPropagation() {} });
+  assert.equal(ctx.runtime.runtime.retired, true);
+  assert.equal(ctx.runtime.runtime.retireReason, 'stale-generation');
+  assert.equal(titleNode.nodeValue, 'muse.ai', 'title glyph is restored on retirement');
+  assert.equal(doc.querySelector('link[rel="icon"]'), null, 'created favicon link is removed on retirement');
+  const sent = ctx.chromeMessages.slice(before).filter((message) => message.type === 'visibility');
+  assert.equal(sent.length, 1, 'focus clears the inherited display and sends one visibility update');
+  assert.equal(sent[0].focused, true);
+  assert.equal(second.runtime.visual.active, false);
+  second.stop();
+});
+
+test('dispatch through document listeners does not double insert after a generation change', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+  ctx.runtime.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  const second = ctx.Muse.content.createRuntime({
+    document: doc,
+    window: ctx.fakeWindow,
+    chrome: ctx.chrome,
+    now: () => ctx.clock.value,
+    config: ctx.Muse.config
+  });
+  second.setListContinuationEnabled(true);
+  second.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  const event = shiftEnter(area);
+  event.type = 'keydown';
+  area.dispatchEvent(event);
+  assert.equal(area.value, '- item\n- ', 'only one generation inserts');
+  assert.equal(area.value.split('\n').length, 2, 'no double marker');
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(ctx.runtime.runtime.retired, true);
+  second.stop();
+});
+
+test('popup-style storage toggle off and on clears list continuation auto-disable', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const area = addTextarea(doc, '- item');
+  let swallow = true;
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    if (swallow) return true;
+    const start = area.selectionStart;
+    const end = area.selectionEnd;
+    area.value = area.value.slice(0, start) + value + area.value.slice(end);
+    area.selectionStart = area.selectionEnd = start + value.length;
+    return true;
+  };
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+
+  const settings = ctx.Muse.settings.defaults();
+  settings.global.listContinuation = { enabled: false };
+  await ctx.chrome.storage.local.set({ settings });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(ctx.runtime.runtime.listContinuationEnabled, false);
+
+  settings.global.listContinuation = { enabled: true };
+  await ctx.chrome.storage.local.set({ settings });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(ctx.runtime.runtime.listContinuationEnabled, true);
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+  swallow = false;
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), true);
+  assert.equal(area.value, '- item\n- ');
+  ctx.runtime.stop();
+});
+
+/* Fix tests: handoff conversation isolation, navigation detail, visual ownership, harness dispatch */
+
+test('generation handoff does not carry a draft into a different conversation', async () => {
+  const doc = buildMuseDom({
+    messages: [
+      { id: 'u1', role: 'user', text: 'alpha' },
+      { id: 'u2', role: 'user', text: 'beta' }
+    ]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const editable = addEditable(doc, 'draft from conversation A');
+  editable.selectionStart = 0;
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), true);
+  assert.equal(editable.textContent, 'beta');
+
+  doc.location.pathname = '/c/conv-beta-456';
+  const second = ctx.Muse.content.createRuntime({
+    document: doc,
+    window: ctx.fakeWindow,
+    chrome: ctx.chrome,
+    now: () => ctx.clock.value,
+    config: ctx.Muse.config
+  });
+  second.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  second.setPromptHistoryEnabled(true);
+  assert.equal(second.runtime.promptDraftStash, null, 'draft from another conversation is not inherited');
+  assert.equal(second.runtime.promptInheritedNav, null);
+  const before = editable.textContent;
+  assert.equal(second.onPromptHistoryKeyDown(keyEvent('Escape', editable)), false);
+  assert.equal(editable.textContent, before, 'the other conversation input is not overwritten');
+  assert.equal(editable.textContent.includes('conversation A'), false);
+  second.stop();
+});
+
+test('browsing position is published across a generation change', async () => {
+  const doc = buildMuseDom({
+    messages: [
+      { id: 'u1', role: 'user', text: 'alpha' },
+      { id: 'u2', role: 'user', text: 'beta' },
+      { id: 'u3', role: 'user', text: 'gamma' }
+    ]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const editable = addEditable(doc, 'original draft');
+  editable.selectionStart = 0;
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), true);
+  assert.equal(editable.textContent, 'gamma');
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), true);
+  assert.equal(editable.textContent, 'beta');
+
+  const second = ctx.Muse.content.createRuntime({
+    document: doc,
+    window: ctx.fakeWindow,
+    chrome: ctx.chrome,
+    now: () => ctx.clock.value,
+    config: ctx.Muse.config
+  });
+  second.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  second.setPromptHistoryEnabled(true);
+  assert.equal(second.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), true);
+  assert.equal(editable.textContent, 'alpha', 'position resumes from the moved entry, not the first entry');
+  second.stop();
+});
+
+test('an empty draft is restored across a generation change with Esc', async () => {
+  const doc = buildMuseDom({
+    messages: [
+      { id: 'u1', role: 'user', text: 'alpha' },
+      { id: 'u2', role: 'user', text: 'beta' }
+    ]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const editable = addEditable(doc, '');
+  editable.selectionStart = 0;
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), true);
+  assert.equal(editable.textContent, 'beta');
+  assert.equal(ctx.runtime.runtime.promptNav.draft, '');
+
+  const second = ctx.Muse.content.createRuntime({
+    document: doc,
+    window: ctx.fakeWindow,
+    chrome: ctx.chrome,
+    now: () => ctx.clock.value,
+    config: ctx.Muse.config
+  });
+  second.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  second.setPromptHistoryEnabled(true);
+  assert.equal(second.runtime.promptDraftStash, '');
+  const esc = keyEvent('Escape', editable);
+  assert.equal(second.onPromptHistoryKeyDown(esc), true);
+  assert.equal(editable.textContent, '');
+  assert.equal(esc.defaultPrevented, true);
+  second.stop();
+});
+
+test('cancelling an inherited browsing state drops its draft and does not republish it', async () => {
+  const doc = buildMuseDom({
+    messages: [
+      { id: 'u1', role: 'user', text: 'alpha' },
+      { id: 'u2', role: 'user', text: 'beta' }
+    ]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const editable = addEditable(doc, 'original draft');
+  editable.selectionStart = 0;
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), true);
+
+  const second = ctx.Muse.content.createRuntime({
+    document: doc,
+    window: ctx.fakeWindow,
+    chrome: ctx.chrome,
+    now: () => ctx.clock.value,
+    config: ctx.Muse.config
+  });
+  second.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  second.setPromptHistoryEnabled(true);
+  assert.equal(second.runtime.promptDraftStash, 'original draft');
+  second.onPromptHistoryInput({ target: editable });
+  assert.equal(second.runtime.promptInheritedNav, null);
+  assert.equal(second.runtime.promptDraftStash, null);
+  assert.equal(second.onPromptHistoryKeyDown(keyEvent('Escape', editable)), false);
+
+  const third = ctx.Muse.content.createRuntime({
+    document: doc,
+    window: ctx.fakeWindow,
+    chrome: ctx.chrome,
+    now: () => ctx.clock.value,
+    config: ctx.Muse.config
+  });
+  third.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(third.runtime.promptDraftStash, null, 'cancelled draft does not persist to later generations');
+  third.stop();
+  second.stop();
+});
+
+test('disabling prompt history discards the inherited draft', async () => {
+  const doc = buildMuseDom({
+    messages: [
+      { id: 'u1', role: 'user', text: 'alpha' },
+      { id: 'u2', role: 'user', text: 'beta' }
+    ]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const editable = addEditable(doc, 'original draft');
+  editable.selectionStart = 0;
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), true);
+
+  const second = ctx.Muse.content.createRuntime({
+    document: doc,
+    window: ctx.fakeWindow,
+    chrome: ctx.chrome,
+    now: () => ctx.clock.value,
+    config: ctx.Muse.config
+  });
+  second.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(second.runtime.promptDraftStash, 'original draft');
+  second.setPromptHistoryEnabled(false);
+  assert.equal(second.runtime.promptDraftStash, null);
+  assert.equal(second.runtime.promptInheritedNav, null);
+  second.setPromptHistoryEnabled(true);
+  assert.equal(second.onPromptHistoryKeyDown(keyEvent('Escape', editable)), false);
+  assert.equal(editable.textContent, 'beta');
+  second.stop();
+});
+
+test('old generation retirement does not clear a newer generation visual display', async () => {
+  const doc = buildMuseDom({});
+  const link = doc.createElement('link');
+  link.setAttribute('rel', 'icon');
+  link.setAttribute('href', 'https://muse.ai/favicon.ico');
+  doc.head.appendChild(link);
+  const ctx = loadContent(doc);
+  ctx.runtime.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  ctx.runtime.applyVisualFlag({ on: true, kind: 'done-unread' });
+  assert.ok(link.getAttribute('href').indexOf('data:image/svg+xml') === 0);
+
+  const second = ctx.Muse.content.createRuntime({
+    document: doc,
+    window: ctx.fakeWindow,
+    chrome: ctx.chrome,
+    now: () => ctx.clock.value,
+    config: ctx.Muse.config
+  });
+  second.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  second.applyVisualFlag({ on: true, kind: 'approval' });
+  assert.ok(link.getAttribute('href').indexOf('data:image/svg+xml') === 0);
+
+  ctx.runtime.ensureActive();
+  assert.equal(ctx.runtime.runtime.retired, true);
+  assert.ok(link.getAttribute('href').indexOf('data:image/svg+xml') === 0, 'old retirement leaves the new dot');
+  assert.equal(second.runtime.visual.active, true);
+
+  doc.dispatchEvent({ type: 'focus', target: doc, preventDefault() {}, stopPropagation() {} });
+  assert.equal(second.runtime.visual.active, false);
+  assert.equal(link.getAttribute('href'), 'https://muse.ai/favicon.ico', 'new generation restores the original icon');
+  second.stop();
+});
+
+test('fake DOM dispatch honors capture order and stopPropagation', () => {
+  const doc = buildMuseDom({});
+  const child = h('div', {});
+  doc.body.appendChild(child);
+  const calls = [];
+  doc.addEventListener('probe', () => calls.push('capture'), true);
+  doc.addEventListener('probe', () => calls.push('bubble'), false);
+  child.addEventListener('probe', () => calls.push('target'), false);
+  child.dispatchEvent({ type: 'probe' });
+  assert.deepEqual(calls, ['capture', 'target', 'bubble']);
+
+  const doc2 = buildMuseDom({});
+  const child2 = h('div', {});
+  doc2.body.appendChild(child2);
+  const stopped = [];
+  doc2.addEventListener('probe', (event) => {
+    stopped.push('capture');
+    event.stopPropagation();
+  }, true);
+  child2.addEventListener('probe', () => stopped.push('target'), false);
+  doc2.addEventListener('probe', () => stopped.push('capture-2'), true);
+  child2.dispatchEvent({ type: 'probe' });
+  assert.deepEqual(stopped, ['capture', 'capture-2'], 'stopPropagation blocks target and bubble but keeps same-node listeners');
 });

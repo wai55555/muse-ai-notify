@@ -18,7 +18,9 @@
       preventDiscard: false,
       reinjectAfterFailures: 1,
       reinjectRetryMs: 60000,
-      reinjectSettleMs: 400
+      reinjectSettleMs: 400,
+      pingTimeoutMs: 2000,
+      lifecycleCheckMs: 15000
     },
 
     reply: {

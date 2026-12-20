@@ -44,7 +44,14 @@
       tabMissingSince: {},
       tabFailures: {},
       reinjectAt: {},
+      reinjectCount: {},
       reinjectError: null,
+      lastScanAt: null,
+      tabLastPing: {},
+      tabContentGeneration: {},
+      tabOrphan: {},
+      tabDiscarded: {},
+      tabSnapshotMeta: {},
       notificationErrors: [],
       snapshotErrors: [],
       tabVisual: {},
@@ -60,6 +67,7 @@
 
     let journalSaveTimer = null;
     let refreshScheduled = false;
+    let scanPromise = null;
     let lastPopupError = null;
     const audio = deps.audio || Muse.audio.createPlayer({ chrome: chromeApi, config: cfg, now });
 
@@ -109,18 +117,28 @@
       return !isShareUrl(url);
     }
 
-    async function tabsQuery(query) {
-      if (!chromeApi.tabs || typeof chromeApi.tabs.query !== 'function') return [];
+    async function tabsQueryResult(query) {
+      if (!chromeApi.tabs || typeof chromeApi.tabs.query !== 'function') return { ok: false, tabs: [] };
       try {
-        return (await chromeApi.tabs.query(query || {})) || [];
+        const tabs = await chromeApi.tabs.query(query || {});
+        return { ok: true, tabs: Array.isArray(tabs) ? tabs : [] };
       } catch (err) {
-        return [];
+        return { ok: false, tabs: [] };
       }
     }
 
+    async function tabsQuery(query) {
+      return (await tabsQueryResult(query)).tabs;
+    }
+
+    async function museTabsResult() {
+      const result = await tabsQueryResult({ url: urlPattern });
+      if (!result.ok) return { ok: false, tabs: [] };
+      return { ok: true, tabs: result.tabs.filter((tab) => isMuseUrl(tab.url)) };
+    }
+
     async function museTabs() {
-      const tabs = await tabsQuery({ url: urlPattern });
-      return tabs.filter((tab) => isMuseUrl(tab.url));
+      return (await museTabsResult()).tabs;
     }
 
     async function tabGet(tabId) {
@@ -132,37 +150,45 @@
       }
     }
 
-    function tabSend(tabId, message, timeoutMs) {
+    function tabSendDetailed(tabId, message, timeoutMs) {
       return new Promise((resolve) => {
         if (!chromeApi.tabs || typeof chromeApi.tabs.sendMessage !== 'function') {
-          resolve(null);
+          resolve({ response: null, reason: 'ping-unavailable' });
           return;
         }
         let settled = false;
         const timer = setTimeout(() => {
           if (settled) return;
           settled = true;
-          resolve(null);
+          resolve({ response: null, reason: 'ping-timeout' });
         }, timeoutMs || 2000);
         try {
           chromeApi.tabs.sendMessage(tabId, message, (response) => {
+            const lastError = chromeApi.runtime && chromeApi.runtime.lastError;
             if (settled) return;
             settled = true;
             clearTimeout(timer);
-            const lastError = chromeApi.runtime && chromeApi.runtime.lastError;
             if (lastError) {
-              resolve(null);
+              resolve({ response: null, reason: 'no-receiver' });
               return;
             }
-            resolve(response || null);
+            if (!response) {
+              resolve({ response: null, reason: 'empty-response' });
+              return;
+            }
+            resolve({ response, reason: 'ok' });
           });
         } catch (err) {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
-          resolve(null);
+          resolve({ response: null, reason: 'send-failed' });
         }
       });
+    }
+
+    function tabSend(tabId, message, timeoutMs) {
+      return tabSendDetailed(tabId, message, timeoutMs).then((result) => result.response || null);
     }
 
     function notificationCreate(id, options) {
@@ -195,7 +221,11 @@
           return;
         }
         try {
-          chromeApi.notifications.clear(id, () => resolve());
+          chromeApi.notifications.clear(id, () => {
+            const lastError = chromeApi.runtime && chromeApi.runtime.lastError;
+            void lastError;
+            resolve();
+          });
         } catch (err) {
           resolve();
         }
@@ -568,7 +598,8 @@
         SESSION_KEY.PLAYBACK_LOG,
         SESSION_KEY.SUPPRESS_LOG,
         SESSION_KEY.SUPPRESSED_APPROVALS,
-        SESSION_KEY.AUTO_APPROVE_DISCARDABLE
+        SESSION_KEY.AUTO_APPROVE_DISCARDABLE,
+        SESSION_KEY.TAB_DIAGNOSTICS
       ]);
       memory.pendingByTab = values[SESSION_KEY.PENDING_BY_TAB] || {};
       memory.healthByTab = values[SESSION_KEY.HEALTH_BY_TAB] || {};
@@ -579,6 +610,16 @@
       memory.suppressedApprovals = values[SESSION_KEY.SUPPRESSED_APPROVALS] || {};
       const tracked = values[SESSION_KEY.AUTO_APPROVE_DISCARDABLE];
       memory.autoDiscardableTabs = new Set(Array.isArray(tracked) ? tracked : []);
+      const diagnostics = values[SESSION_KEY.TAB_DIAGNOSTICS] || {};
+      memory.reinjectAt = diagnostics.reinjectAt || {};
+      memory.reinjectCount = diagnostics.reinjectCount || {};
+      memory.reinjectError = typeof diagnostics.reinjectError === 'number' ? diagnostics.reinjectError : null;
+      memory.lastScanAt = typeof diagnostics.lastScanAt === 'number' ? diagnostics.lastScanAt : null;
+      memory.tabLastPing = diagnostics.tabLastPing || {};
+      memory.tabContentGeneration = diagnostics.tabContentGeneration || {};
+      memory.tabOrphan = diagnostics.tabOrphan || {};
+      memory.tabDiscarded = diagnostics.tabDiscarded || {};
+      memory.tabSnapshotMeta = diagnostics.tabSnapshotMeta || {};
     }
 
     async function persistRotating() {
@@ -590,6 +631,17 @@
         [SESSION_KEY.SUPPRESS_LOG]: memory.suppressLog,
         [SESSION_KEY.SUPPRESSED_APPROVALS]: memory.suppressedApprovals,
         [SESSION_KEY.AUTO_APPROVE_DISCARDABLE]: Array.from(memory.autoDiscardableTabs),
+        [SESSION_KEY.TAB_DIAGNOSTICS]: {
+          reinjectAt: memory.reinjectAt,
+          reinjectCount: memory.reinjectCount,
+          reinjectError: memory.reinjectError,
+          lastScanAt: memory.lastScanAt,
+          tabLastPing: memory.tabLastPing,
+          tabContentGeneration: memory.tabContentGeneration,
+          tabOrphan: memory.tabOrphan,
+          tabDiscarded: memory.tabDiscarded,
+          tabSnapshotMeta: memory.tabSnapshotMeta
+        },
         [SESSION_KEY.AGGREGATION]: serializeAggregation()
       });
     }
@@ -1036,9 +1088,22 @@
       if (!snap || snap.type !== MSG.DOM_SNAPSHOT) return;
       const tab = await tabGet(tabId);
       if (!tab || !isMuseUrl(tab.url)) return;
+      const pushGeneration = evaluateGeneration(tabId, { snapshot: snap }, false, undefined);
+      if (pushGeneration.reason) {
+        markOrphan(tabId, pushGeneration.reason, pushGeneration.generation);
+        return;
+      }
+      if (memory.tabOrphan[tabId]) delete memory.tabOrphan[tabId];
       memory.tabSnapshots[tabId] = snap;
       memory.tabSnapshotAt[tabId] = now();
       memory.tabFailures[tabId] = 0;
+      memory.tabSnapshotMeta[tabId] = {
+        at: memory.tabSnapshotAt[tabId],
+        composerDetected: typeof snap.composerDetected === 'boolean' ? snap.composerDetected : !!snap.hasComposer,
+        listContinuationAutoDisabled: typeof snap.listContinuationAutoDisabled === 'boolean'
+          ? snap.listContinuationAutoDisabled : null
+      };
+      noteGeneration(tabId, pushGeneration.generation);
 
       const conversationId = snap.conversationId || ('tab:' + tabId);
       const viewed = !!(snap.visibility && snap.visibility.visible && snap.visibility.hasFocus);
@@ -1675,19 +1740,88 @@
       }
     }
 
+    function noteGeneration(tabId, generation) {
+      if (typeof generation !== 'number') return;
+      const known = memory.tabContentGeneration[tabId];
+      if (typeof known !== 'number' || generation > known) {
+        memory.tabContentGeneration[tabId] = generation;
+      }
+    }
+
+    function readResponseGeneration(response) {
+      if (!response) return null;
+      if (response.snapshot && typeof response.snapshot.contentGeneration === 'number') {
+        return response.snapshot.contentGeneration;
+      }
+      return typeof response.generation === 'number' ? response.generation : null;
+    }
+
+    function pingResultCode(ping, response) {
+      if (response && !response.snapshot) return 'no-snapshot';
+      if (!response) {
+        if (ping && ping.reason && ping.reason !== 'ok') return ping.reason;
+        return 'empty-response';
+      }
+      return 'ok';
+    }
+
+    function markOrphan(tabId, reason, generation) {
+      const existing = memory.tabOrphan[tabId] || null;
+      let nextGeneration = typeof generation === 'number' ? generation : null;
+      if (existing && typeof existing.generation === 'number') {
+        nextGeneration = nextGeneration === null
+          ? existing.generation : Math.max(existing.generation, nextGeneration);
+      }
+      memory.tabOrphan[tabId] = { at: now(), reason, generation: nextGeneration };
+    }
+
+    function evaluateGeneration(tabId, response, justReinjected, generationBefore) {
+      const generation = readResponseGeneration(response);
+      const known = memory.tabContentGeneration[tabId];
+      const orphan = memory.tabOrphan[tabId] || null;
+      let reason = null;
+      if (orphan) {
+        if (generation === null) reason = orphan.reason || 'missing-generation';
+        else if (typeof orphan.generation === 'number' && generation <= orphan.generation) {
+          reason = orphan.reason || 'stale-generation';
+        } else if (typeof known === 'number' && generation < known) reason = 'stale-generation';
+      } else if (justReinjected) {
+        if (generation === null) reason = 'missing-generation';
+        else if (typeof generationBefore === 'number' && generation <= generationBefore) reason = 'stale-generation';
+      } else if (generation !== null && typeof known === 'number' && generation < known) {
+        reason = 'stale-generation';
+      }
+      return { generation, reason };
+    }
+
+    const reinjectInFlight = {};
+
     async function reinjectContentScript(tabId) {
       if (!chromeApi.scripting || typeof chromeApi.scripting.executeScript !== 'function') return false;
       const files = contentScriptFiles();
       if (!files || files.length === 0) return false;
-      const tab = await tabGet(tabId);
-      if (!tab || !isMuseUrl(tab.url)) return false;
+      if (reinjectInFlight[tabId] || !canReinject(tabId)) return false;
+      reinjectInFlight[tabId] = true;
+      const previousReinjectAt = memory.reinjectAt[tabId];
+      const previousCount = memory.reinjectCount[tabId];
       memory.reinjectAt[tabId] = now();
+      memory.reinjectCount[tabId] = (previousCount || 0) + 1;
       try {
+        const tab = await tabGet(tabId);
+        if (!tab || !isMuseUrl(tab.url)) {
+          if (previousReinjectAt === undefined) delete memory.reinjectAt[tabId];
+          else memory.reinjectAt[tabId] = previousReinjectAt;
+          if (previousCount === undefined) delete memory.reinjectCount[tabId];
+          else memory.reinjectCount[tabId] = previousCount;
+          return false;
+        }
         await chromeApi.scripting.executeScript({ target: { tabId }, files });
         return true;
       } catch (err) {
         memory.reinjectError = err && err.message ? String(err.message).length : 0;
         return false;
+      } finally {
+        delete reinjectInFlight[tabId];
       }
     }
 
@@ -1715,26 +1849,45 @@
     /* ------------------------------------------------------------------ */
 
     async function scan(trigger) {
+      if (scanPromise) return scanPromise;
+      scanPromise = runScan(trigger).finally(() => {
+        scanPromise = null;
+      });
+      return scanPromise;
+    }
+
+    async function runScan(trigger) {
       await init();
       await expireStaleRuns();
-      const tabs = await museTabs();
+      const tabsResult = await museTabsResult();
+      const tabs = tabsResult.tabs;
       const liveIds = {};
       const respondedIds = {};
       for (const tab of tabs) liveIds[tab.id] = true;
 
-      for (const tabId of Object.keys(memory.healthByTab)) {
-        if (!liveIds[tabId]) delete memory.healthByTab[tabId];
-      }
-      for (const tabId of Object.keys(memory.rpcState)) {
-        if (!liveIds[tabId]) delete memory.rpcState[tabId];
-      }
-      for (const tabId of Object.keys(memory.tabSnapshots)) {
-        if (!liveIds[tabId]) {
-          delete memory.tabSnapshots[tabId];
-          delete memory.tabSnapshotAt[tabId];
-          delete memory.pendingByTab[tabId];
-          delete memory.domApprovalsByTab[tabId];
-          delete memory.rpcState[tabId];
+      if (tabsResult.ok) {
+        for (const tabId of Object.keys(memory.healthByTab)) {
+          if (!liveIds[tabId]) delete memory.healthByTab[tabId];
+        }
+        for (const tabId of Object.keys(memory.rpcState)) {
+          if (!liveIds[tabId]) delete memory.rpcState[tabId];
+        }
+        for (const tabId of Object.keys(memory.tabSnapshots)) {
+          if (!liveIds[tabId]) {
+            delete memory.tabSnapshots[tabId];
+            delete memory.tabSnapshotAt[tabId];
+            delete memory.tabSnapshotMeta[tabId];
+            delete memory.pendingByTab[tabId];
+            delete memory.domApprovalsByTab[tabId];
+            delete memory.rpcState[tabId];
+          }
+        }
+        for (const mapName of ['tabLastPing', 'tabContentGeneration', 'tabOrphan', 'tabDiscarded',
+          'tabSnapshotMeta', 'reinjectAt', 'reinjectCount']) {
+          const map = memory[mapName] || {};
+          for (const tabId of Object.keys(map)) {
+            if (!liveIds[tabId]) delete map[tabId];
+          }
         }
       }
 
@@ -1751,24 +1904,36 @@
       }
 
       const collected = [];
+      const pingTimeoutMs = (cfg.driving && cfg.driving.pingTimeoutMs) || 2000;
+      const settleMs = cfg.driving.reinjectSettleMs || 400;
+      memory.lastScanAt = now();
       for (const tab of tabs) {
         // D-2: discarded tabs are not reloaded; skip them and surface the state.
         if (tab.discarded) {
           setHealth(tab.id, HEALTH_CODE.TAB_GONE, 'discarded');
+          memory.tabDiscarded[tab.id] = true;
+          memory.tabLastPing[tab.id] = { at: now(), ok: false, code: 'tab-discarded' };
           continue;
         }
-        let response = await tabSend(tab.id, { type: MSG.PING }, 2000);
+        delete memory.tabDiscarded[tab.id];
+        let ping = await tabSendDetailed(tab.id, { type: MSG.PING }, pingTimeoutMs);
+        let response = ping.response;
+        let justReinjected = false;
+        const generationBefore = memory.tabContentGeneration[tab.id];
         if (!response || !response.snapshot) {
           const failures = (memory.tabFailures[tab.id] || 0) + 1;
           memory.tabFailures[tab.id] = failures;
           if (failures >= (cfg.driving.reinjectAfterFailures || 1) && canReinject(tab.id)) {
             const injected = await reinjectContentScript(tab.id);
             if (injected) {
-              await new Promise((resolve) => setTimeout(resolve, cfg.driving.reinjectSettleMs || 400));
-              response = await tabSend(tab.id, { type: MSG.PING }, 2000);
+              justReinjected = true;
+              await new Promise((resolve) => setTimeout(resolve, settleMs));
+              ping = await tabSendDetailed(tab.id, { type: MSG.PING }, pingTimeoutMs);
+              response = ping.response;
             }
           }
           if (!response || !response.snapshot) {
+            memory.tabLastPing[tab.id] = { at: now(), ok: false, code: pingResultCode(ping, response) };
             if (failures >= cfg.health.tabGoneAfterFailures) {
               setHealth(tab.id, HEALTH_CODE.TAB_GONE);
             }
@@ -1777,12 +1942,54 @@
           memory.tabFailures[tab.id] = 0;
         }
         memory.tabFailures[tab.id] = 0;
-        if (response.snapshot.deadShell) {
-          setHealth(tab.id, HEALTH_CODE.DEAD_SHELL);
+        let snap = response.snapshot;
+        let evaluation = evaluateGeneration(tab.id, response, justReinjected, generationBefore);
+        let generation = evaluation.generation;
+        let orphanReason = evaluation.reason;
+        if (orphanReason) {
+          markOrphan(tab.id, orphanReason, generation);
+          if (canReinject(tab.id)) {
+            const injected = await reinjectContentScript(tab.id);
+            if (injected) {
+              await new Promise((resolve) => setTimeout(resolve, settleMs));
+              const retry = await tabSendDetailed(tab.id, { type: MSG.PING }, pingTimeoutMs);
+              ping = retry;
+              if (retry.response && retry.response.snapshot) {
+                response = retry.response;
+                snap = response.snapshot;
+                evaluation = evaluateGeneration(tab.id, response, true, generationBefore);
+                generation = evaluation.generation;
+                orphanReason = evaluation.reason;
+                if (orphanReason) {
+                  markOrphan(tab.id, orphanReason, generation);
+                } else {
+                  delete memory.tabOrphan[tab.id];
+                }
+              } else {
+                response = retry.response || null;
+              }
+            }
+          }
         } else {
-          respondedIds[tab.id] = true;
+          delete memory.tabOrphan[tab.id];
         }
-        collected.push({ tabId: tab.id, snapshot: response.snapshot });
+        if (!orphanReason) {
+          noteGeneration(tab.id, generation);
+          memory.tabLastPing[tab.id] = { at: now(), ok: true, code: 'ok', generation };
+          if (snap.deadShell) {
+            setHealth(tab.id, HEALTH_CODE.DEAD_SHELL);
+          } else {
+            respondedIds[tab.id] = true;
+          }
+          collected.push({ tabId: tab.id, snapshot: snap });
+        } else {
+          if (response && response.snapshot) {
+            memory.tabLastPing[tab.id] = { at: now(), ok: true, code: 'ok', generation };
+          } else {
+            memory.tabLastPing[tab.id] = { at: now(), ok: false, code: pingResultCode(ping, response) };
+          }
+          setHealth(tab.id, HEALTH_CODE.ORPHAN_DETECTED, orphanReason || 'missing-generation');
+        }
       }
 
       const leader = await chooseLeaderTab(respondedIds);
@@ -2043,6 +2250,43 @@
           at: Object.keys(memory.reinjectAt).map((tabId) => ({ tabId: Number(tabId), at: memory.reinjectAt[tabId] })),
           lastErrorLength: memory.reinjectError
         },
+        lastScanAt: memory.lastScanAt,
+        tabs: (() => {
+          const ids = {};
+          for (const key of Object.keys(memory.healthByTab)) ids[key] = true;
+          for (const key of Object.keys(memory.tabSnapshots)) ids[key] = true;
+          for (const key of Object.keys(memory.tabLastPing)) ids[key] = true;
+          for (const key of Object.keys(memory.tabOrphan)) ids[key] = true;
+          for (const key of Object.keys(memory.tabContentGeneration)) ids[key] = true;
+          for (const key of Object.keys(memory.tabDiscarded)) ids[key] = true;
+          for (const key of Object.keys(memory.tabSnapshotMeta)) ids[key] = true;
+          for (const key of Object.keys(memory.reinjectAt)) ids[key] = true;
+          for (const key of Object.keys(memory.reinjectCount)) ids[key] = true;
+          return Object.keys(ids).map((tabId) => {
+            const healthEntry = memory.healthByTab[tabId] || null;
+            const ping = memory.tabLastPing[tabId] || null;
+            const orphan = memory.tabOrphan[tabId] || null;
+            const meta = memory.tabSnapshotMeta[tabId] || null;
+            const healthDetail = healthEntry ? (healthEntry.detail || null) : null;
+            return {
+              tabId: Number(tabId),
+              healthCode: healthForTab(tabId),
+              healthDetail,
+              discarded: !!memory.tabDiscarded[tabId] || healthDetail === 'discarded',
+              lastPing: ping ? { at: ping.at, ok: !!ping.ok, code: ping.code || null } : null,
+              reinjectCount: memory.reinjectCount[tabId] || 0,
+              lastReinjectAt: memory.reinjectAt[tabId] || null,
+              contentGeneration: typeof memory.tabContentGeneration[tabId] === 'number'
+                ? memory.tabContentGeneration[tabId] : null,
+              orphanDetected: !!orphan,
+              orphanAt: orphan ? orphan.at : null,
+              orphanReason: orphan ? orphan.reason : null,
+              snapshotAt: meta ? meta.at : (memory.tabSnapshotAt[tabId] || null),
+              composerDetected: meta ? meta.composerDetected : null,
+              listContinuationAutoDisabled: meta ? meta.listContinuationAutoDisabled : null
+            };
+          });
+        })(),
         counts: {
           seenEvents: Object.keys(memory.journal.seen).length,
           notifications: Object.keys(memory.notificationMap).length,
@@ -2093,15 +2337,22 @@
           remainingMs: Muse.settings.muteRemainingMs(memory.settings, now()),
           active: Muse.settings.isMuted(memory.settings, now())
         },
-        tabs: tabs.map((tab) => ({
-          tabId: tab.id,
-          active: !!tab.active,
-          health: healthForTab(tab.id),
-          route: memory.rpcState[tab.id] ? memory.rpcState[tab.id].route : ROUTE.NONE,
-          rpcCode: memory.rpcState[tab.id] ? (memory.rpcState[tab.id].code || null) : null,
-          conversationId: memory.tabSnapshots[tab.id] ? memory.tabSnapshots[tab.id].conversationId : null,
-          lastSnapshotAt: memory.tabSnapshotAt[tab.id] || null
-        })),
+        tabs: tabs.map((tab) => {
+          const healthEntry = memory.healthByTab[tab.id];
+          const discarded = tab.discarded === true || !!memory.tabDiscarded[tab.id]
+            || !!(healthEntry && healthEntry.detail === 'discarded');
+          return {
+            tabId: tab.id,
+            active: !!tab.active,
+            health: healthForTab(tab.id),
+            healthDetail: healthEntry ? (healthEntry.detail || null) : null,
+            discarded,
+            route: memory.rpcState[tab.id] ? memory.rpcState[tab.id].route : ROUTE.NONE,
+            rpcCode: memory.rpcState[tab.id] ? (memory.rpcState[tab.id].code || null) : null,
+            conversationId: memory.tabSnapshots[tab.id] ? memory.tabSnapshots[tab.id].conversationId : null,
+            lastSnapshotAt: memory.tabSnapshotAt[tab.id] || null
+          };
+        }),
         sessions,
         playback: memory.playbackLog.slice(0, 10),
         suppressed: buildSuppressionReport(),
@@ -2109,6 +2360,7 @@
         healthSummary: Object.keys(memory.healthByTab).map((tabId) => ({
           tabId: Number(tabId),
           code: memory.healthByTab[tabId].code,
+          detail: memory.healthByTab[tabId].detail || null,
           since: memory.healthByTab[tabId].since
         })),
         diagnostics: buildDiagnostics(),
@@ -2267,6 +2519,7 @@
         case MSG.DOM_SNAPSHOT:
           try {
             await handleSnapshot(tabId, message);
+            await persistRotating();
           } catch (err) {
             recordSnapshotError(tabId, err);
           }
@@ -2350,6 +2603,12 @@
       delete memory.tabFailures[tabId];
       delete memory.tabMissingSince[tabId];
       delete memory.reinjectAt[tabId];
+      delete memory.reinjectCount[tabId];
+      delete memory.tabLastPing[tabId];
+      delete memory.tabContentGeneration[tabId];
+      delete memory.tabOrphan[tabId];
+      delete memory.tabDiscarded[tabId];
+      delete memory.tabSnapshotMeta[tabId];
       await persistRotating();
     }
 
@@ -2365,6 +2624,12 @@
       delete memory.tabPillBusy[tabId];
       delete memory.tabFailures[tabId];
       delete memory.reinjectAt[tabId];
+      delete memory.reinjectCount[tabId];
+      delete memory.tabLastPing[tabId];
+      delete memory.tabContentGeneration[tabId];
+      delete memory.tabOrphan[tabId];
+      delete memory.tabDiscarded[tabId];
+      delete memory.tabSnapshotMeta[tabId];
       memory.autoDiscardableTabs.delete(tabId);
       for (const conversationId of Object.keys(memory.attribution)) {
         if (memory.attribution[conversationId].tabId === tabId) delete memory.attribution[conversationId];
@@ -2387,6 +2652,8 @@
         return;
       }
       chromeApi.alarms.get('scan', (alarm) => {
+        const lastError = chromeApi.runtime && chromeApi.runtime.lastError;
+        void lastError;
         if (!alarm) alarmCreate('scan', { periodInMinutes: cfg.driving.alarmScanMinutes });
       });
     }

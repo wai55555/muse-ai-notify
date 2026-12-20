@@ -14,7 +14,8 @@
     'errored', 'cancelled', 'canceled', 'unknown', 'rpc', 'bridge', 'dom', 'none',
     'reply', 'approval', 'background', 'failure', 'quota', 'refusal',
     'selector-missing', 'dead-shell', 'tab-gone', 'provider-unavailable',
-    'delivery-unconfirmed', 'type-mismatch', 'cancelled-system', 'stalled'
+    'delivery-unconfirmed', 'type-mismatch', 'cancelled-system', 'stalled',
+    'discarded'
   ]);
 
   function maskString(value, options) {
