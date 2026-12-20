@@ -148,6 +148,9 @@ function snapshot(overrides) {
     visibility: { hidden: false, hasFocus: false, visible: false },
     rows: [],
     learnedNames: 0,
+    contentGeneration: 1,
+    listContinuationAutoDisabled: false,
+    composerDetected: true,
     healthCode: 'ok'
   }, overrides);
 }
@@ -1718,7 +1721,7 @@ test('detects a stale generation response and reinjects the content script', asy
   await ctx.scan();
   const injections = ctx.fake.created.injected.filter((entry) => Array.isArray(entry.files));
   assert.equal(injections.length, 1, 'stale generation triggers reinjection');
-  assert.equal(ctx.core.memory.tabOrphan[1].reason, 'stale-generation');
+  assert.equal(ctx.core.memory.tabOrphan[1], undefined, 'healthy retry generation clears the orphan marker');
   assert.equal(ctx.core.memory.tabContentGeneration[1], 3);
   assert.equal(ctx.fake.tabs[0].discarded, undefined);
 });
@@ -1736,4 +1739,279 @@ test('discarded tabs stay stopped and surface the discarded detail without reloa
   assert.equal(entry.discarded, true);
   assert.equal(entry.lastPing.code, 'tab-discarded');
   assert.equal(typeof ctx.fake.chrome.tabs.reload, 'undefined');
+});
+
+/* Fix tests: orphan retries, recovery, concurrency, diagnostics persistence, ping reasons */
+
+test('unresolved orphan with missing generation retries after throttle and clears on recovery', async () => {
+  let pingCount = 0;
+  const ctx = setup({
+    config: { driving: { reinjectSettleMs: 0, reinjectRetryMs: 10, reinjectAfterFailures: 1 } },
+    tabMessage: (tabId, message) => {
+      if (message.type === 'ping') {
+        pingCount += 1;
+        if (pingCount === 1) return null;
+        if (pingCount === 2) return { ok: true, snapshot: snapshot({ contentGeneration: null }) };
+        if (pingCount === 3) return { ok: true, snapshot: snapshot({ contentGeneration: null }) };
+        return { ok: true, snapshot: snapshot({ contentGeneration: 2 }) };
+      }
+      if (message.type === 'probe-visibility') return { ok: true, visibility: { visible: false, hasFocus: false } };
+      return { ok: true };
+    }
+  });
+  await ctx.scan();
+  assert.equal(ctx.core.memory.reinjectCount[1], 1);
+  assert.equal(ctx.core.memory.tabOrphan[1].reason, 'missing-generation');
+  assert.equal(ctx.core.memory.tabSnapshots[1], undefined, 'stale snapshot is not processed while orphan remains');
+  assert.equal(ctx.core.memory.tabLastPing[1].code, 'ok');
+
+  ctx.clock.value += 100;
+  await ctx.scan();
+  assert.equal(ctx.core.memory.reinjectCount[1], 2, 'unresolved orphan is retried on a later scan after throttle');
+  assert.equal(ctx.core.memory.tabOrphan[1], undefined, 'recovery clears the orphan marker');
+  assert.equal(ctx.core.memory.tabContentGeneration[1], 2);
+  assert.ok(ctx.core.memory.tabSnapshots[1], 'recovered snapshot is processed normally');
+});
+
+test('orphan retry with an older generation does not lower the known generation', async () => {
+  let pingCount = 0;
+  const ctx = setup({
+    config: { driving: { reinjectSettleMs: 0, reinjectRetryMs: 10 } },
+    tabMessage: (tabId, message) => {
+      if (message.type === 'ping') {
+        pingCount += 1;
+        if (pingCount === 1) return { ok: true, snapshot: snapshot({ contentGeneration: 5 }) };
+        if (pingCount === 2) return { ok: true, snapshot: snapshot({ contentGeneration: 3 }) };
+        return { ok: true, snapshot: snapshot({ contentGeneration: 1 }) };
+      }
+      if (message.type === 'probe-visibility') return { ok: true, visibility: { visible: false, hasFocus: false } };
+      return { ok: true };
+    }
+  });
+  await ctx.scan();
+  assert.equal(ctx.core.memory.tabContentGeneration[1], 5);
+  await ctx.scan();
+  assert.equal(ctx.core.memory.tabContentGeneration[1], 5, 'known generation is never downgraded');
+  assert.ok(ctx.core.memory.tabOrphan[1], 'stale retry keeps the orphan marker');
+  assert.equal(ctx.core.memory.tabSnapshots[1].contentGeneration, 5, 'stale snapshot is not accepted as current');
+});
+
+test('diagnostics orphan detection and reinjection timestamps survive a service worker restart', async () => {
+  let pingCount = 0;
+  const first = setup({
+    session: {},
+    config: { driving: { reinjectSettleMs: 0, reinjectRetryMs: 60000 } },
+    tabMessage: (tabId, message) => {
+      if (message.type === 'ping') {
+        pingCount += 1;
+        if (pingCount === 1) {
+          return { ok: true, snapshot: snapshot({ contentGeneration: 4, composerDetected: true, listContinuationAutoDisabled: true }) };
+        }
+        if (pingCount === 2) return { ok: true, snapshot: snapshot({ contentGeneration: 2 }) };
+        return { ok: true, snapshot: snapshot({ contentGeneration: 1 }) };
+      }
+      if (message.type === 'probe-visibility') return { ok: true, visibility: { visible: false, hasFocus: false } };
+      return { ok: true };
+    }
+  });
+  await first.scan();
+  first.clock.value += 1000;
+  await first.scan();
+  const before = first.core.buildDiagnostics();
+  const entryBefore = before.tabs.find((item) => item.tabId === 1);
+  assert.equal(entryBefore.orphanDetected, true);
+  assert.ok(entryBefore.lastReinjectAt > 0);
+  assert.equal(entryBefore.reinjectCount, 1);
+  assert.ok(entryBefore.snapshotAt > 0);
+  assert.equal(entryBefore.composerDetected, true);
+  assert.equal(entryBefore.listContinuationAutoDisabled, true);
+
+  const persisted = first.fake.storage.session._data();
+  const second = setup({
+    session: persisted,
+    config: { driving: { reinjectSettleMs: 0 } }
+  });
+  await second.core.init();
+  const after = second.core.buildDiagnostics();
+  const entryAfter = after.tabs.find((item) => item.tabId === 1);
+  assert.ok(entryAfter, 'diagnostics entry survives restart');
+  assert.equal(after.lastScanAt, before.lastScanAt);
+  assert.equal(entryAfter.reinjectCount, 1);
+  assert.equal(entryAfter.lastReinjectAt, entryBefore.lastReinjectAt);
+  assert.equal(entryAfter.orphanDetected, true);
+  assert.equal(entryAfter.orphanReason, entryBefore.orphanReason);
+  assert.equal(entryAfter.contentGeneration, 4, 'known generation is persisted');
+  assert.equal(entryAfter.snapshotAt, entryBefore.snapshotAt);
+  assert.equal(entryAfter.composerDetected, true);
+  assert.equal(entryAfter.listContinuationAutoDisabled, true);
+});
+
+test('diagnostics mark snapshot-derived fields unknown when no snapshot exists after restart', async () => {
+  const first = setup({
+    session: {},
+    config: { driving: { reinjectAfterFailures: 9 } }
+  });
+  first.fake.chrome.tabs.sendMessage = (tabId, message, callback) => {
+    if (message && message.type === 'ping') {
+      callback(undefined);
+      return;
+    }
+    callback({ ok: true });
+  };
+  await first.scan();
+  const persisted = first.fake.storage.session._data();
+  const second = setup({
+    session: persisted,
+    config: { driving: { reinjectAfterFailures: 9 } }
+  });
+  await second.core.init();
+  const diagnostics = second.core.buildDiagnostics();
+  const entry = diagnostics.tabs.find((item) => item.tabId === 1);
+  assert.ok(entry);
+  assert.equal(entry.lastPing.code, 'empty-response');
+  assert.equal(entry.listContinuationAutoDisabled, null, 'no snapshot means unknown, not false');
+  assert.equal(entry.composerDetected, null);
+  assert.equal(entry.snapshotAt, null);
+});
+
+test('scan cleanup removes diagnostics for non-live tabs and loading resets reinjection state', async () => {
+  const ctx = setup({
+    tabs: [
+      { id: 1, url: 'https://muse.ai/c/' + CONV, active: true, windowId: 1 },
+      { id: 2, url: 'https://muse.ai/c/conv-other-222', active: false, windowId: 1 }
+    ],
+    local: { settings: (() => {
+      const sandbox = createSandbox({});
+      return sandbox.Muse.settings.defaults();
+    })() }
+  });
+  ctx.tabSnapshots[1] = snapshot({});
+  ctx.core.memory.reinjectAt[2] = 500;
+  ctx.core.memory.reinjectCount[2] = 2;
+  ctx.core.memory.tabLastPing[2] = { at: 500, ok: false, code: 'no-receiver' };
+  ctx.core.memory.tabContentGeneration[2] = 3;
+  ctx.core.memory.tabOrphan[2] = { at: 500, reason: 'stale-generation', generation: 2 };
+  ctx.core.memory.tabDiscarded[2] = true;
+  ctx.core.memory.tabSnapshotMeta[2] = { at: 500, composerDetected: true, listContinuationAutoDisabled: false };
+  const removedIndex = ctx.fake.tabs.findIndex((tab) => tab.id === 2);
+  ctx.fake.tabs.splice(removedIndex, 1);
+  await ctx.scan();
+  assert.equal(ctx.core.memory.tabLastPing[2], undefined);
+  assert.equal(ctx.core.memory.tabContentGeneration[2], undefined);
+  assert.equal(ctx.core.memory.tabOrphan[2], undefined);
+  assert.equal(ctx.core.memory.tabDiscarded[2], undefined);
+  assert.equal(ctx.core.memory.tabSnapshotMeta[2], undefined);
+  assert.equal(ctx.core.memory.reinjectAt[2], undefined);
+  assert.equal(ctx.core.memory.reinjectCount[2], undefined);
+
+  ctx.core.memory.reinjectAt[1] = 700;
+  ctx.core.memory.reinjectCount[1] = 4;
+  await ctx.core.handleTabUpdated(1, { status: 'loading' });
+  assert.equal(ctx.core.memory.reinjectAt[1], undefined);
+  assert.equal(ctx.core.memory.reinjectCount[1], undefined);
+});
+
+test('concurrent scans do not inject twice into the same tab', async () => {
+  let injected = false;
+  const ctx = setup({
+    config: { driving: { reinjectSettleMs: 0, pingTimeoutMs: 50 } },
+    tabMessage: (tabId, message) => {
+      if (message.type === 'ping') {
+        return injected ? { ok: true, snapshot: snapshot({ contentGeneration: 2 }) } : null;
+      }
+      if (message.type === 'probe-visibility') return { ok: true, visibility: { visible: false, hasFocus: false } };
+      return { ok: true };
+    }
+  });
+  const original = ctx.fake.chrome.scripting.executeScript;
+  ctx.fake.chrome.scripting.executeScript = async (injection) => {
+    if (Array.isArray(injection.files) && !injected) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      injected = true;
+    }
+    return original(injection);
+  };
+  await Promise.all([ctx.scan(), ctx.scan()]);
+  const injections = ctx.fake.created.injected.filter((entry) => Array.isArray(entry.files));
+  assert.equal(injections.length, 1, 'parallel scans share one reinjection');
+});
+
+test('notification clear and alarm get callbacks read runtime.lastError', async () => {
+  const ctx = setup({});
+  let reads = 0;
+  let lastErrorValue = { message: 'test error' };
+  Object.defineProperty(ctx.fake.chrome.runtime, 'lastError', {
+    configurable: true,
+    get() { reads += 1; return lastErrorValue; }
+  });
+  await ctx.core.init();
+  const beforeAlarm = reads;
+  ctx.core.ensureScanAlarm();
+  assert.ok(reads > beforeAlarm, 'alarms.get callback reads lastError');
+  const beforeClear = reads;
+  await ctx.core.handleAlarm({ name: 'clear:muse:1:reply:test' });
+  assert.ok(reads > beforeClear, 'notifications.clear callback reads lastError');
+  void lastErrorValue;
+});
+
+test('diagnostics distinguish ping timeout from a missing receiver lastError', async () => {
+  const timeoutCtx = setup({
+    config: { driving: { pingTimeoutMs: 15, reinjectAfterFailures: 9 } },
+    tabMessage: () => undefined
+  });
+  timeoutCtx.fake.chrome.tabs.sendMessage = (tabId, message, callback) => {
+    if (message && message.type === 'ping') {
+      void callback;
+      return undefined;
+    }
+    callback({ ok: true });
+  };
+  await timeoutCtx.scan();
+  const timeoutEntry = timeoutCtx.core.buildDiagnostics().tabs.find((item) => item.tabId === 1);
+  assert.equal(timeoutEntry.lastPing.code, 'ping-timeout');
+
+  const errorCtx = setup({
+    config: { driving: { reinjectAfterFailures: 9 } }
+  });
+  let lastErrorValue = { message: 'Could not establish connection. Receiving end does not exist.' };
+  Object.defineProperty(errorCtx.fake.chrome.runtime, 'lastError', {
+    configurable: true,
+    get() { return lastErrorValue; }
+  });
+  errorCtx.fake.chrome.tabs.sendMessage = (tabId, message, callback) => {
+    if (message && message.type === 'ping') {
+      callback(undefined);
+      return;
+    }
+    callback({ ok: true });
+  };
+  await errorCtx.scan();
+  const errorEntry = errorCtx.core.buildDiagnostics().tabs.find((item) => item.tabId === 1);
+  assert.equal(errorEntry.lastPing.code, 'no-receiver');
+  void lastErrorValue;
+});
+
+test('diagnostics expose orphanDetected and lastReinjectAt for active orphan entries', async () => {
+  let pingCount = 0;
+  const ctx = setup({
+    config: { driving: { reinjectSettleMs: 0, reinjectRetryMs: 60000 } },
+    tabMessage: (tabId, message) => {
+      if (message.type === 'ping') {
+        pingCount += 1;
+        if (pingCount === 1) return { ok: true, snapshot: snapshot({ contentGeneration: 3 }) };
+        if (pingCount === 2) return { ok: true, snapshot: snapshot({ contentGeneration: 1 }) };
+        return { ok: true, snapshot: snapshot({ contentGeneration: 1 }) };
+      }
+      if (message.type === 'probe-visibility') return { ok: true, visibility: { visible: false, hasFocus: false } };
+      return { ok: true };
+    }
+  });
+  await ctx.scan();
+  ctx.clock.value += 10;
+  await ctx.scan();
+  const entry = ctx.core.buildDiagnostics().tabs.find((item) => item.tabId === 1);
+  assert.equal(entry.orphanDetected, true);
+  assert.equal(entry.orphanReason, 'stale-generation');
+  assert.ok(entry.lastReinjectAt >= 1_000_000);
+  assert.equal(entry.reinjectCount, 1);
 });

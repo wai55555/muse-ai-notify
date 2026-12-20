@@ -126,13 +126,16 @@ class FakeNode {
     child.parentElement = null;
     return child;
   }
-  addEventListener(type, handler) {
+  addEventListener(type, handler, capture) {
     if (!this.listeners[type]) this.listeners[type] = [];
-    this.listeners[type].push(handler);
+    this.listeners[type].push({ handler, capture: !!capture });
   }
-  removeEventListener(type, handler) {
+  removeEventListener(type, handler, capture) {
     if (!this.listeners[type]) return;
-    this.listeners[type] = this.listeners[type].filter((item) => item !== handler);
+    const wantedCapture = !!capture;
+    this.listeners[type] = this.listeners[type].filter((item) => !(
+      item.handler === handler && item.capture === wantedCapture
+    ));
   }
   dispatchEvent(event) {
     const evt = event || {};
@@ -140,7 +143,7 @@ class FakeNode {
     let node = this;
     while (node) {
       const handlers = node.listeners[evt.type] || [];
-      for (const handler of handlers.slice()) handler.call(node, evt);
+      for (const entry of handlers.slice()) entry.handler.call(node, evt);
       node = node.parentElement;
     }
     return true;

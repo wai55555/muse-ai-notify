@@ -57,6 +57,7 @@
       listContinuationDisabled: false,
       promptNav: null,
       promptDraftStash: null,
+      promptInheritedNav: null,
       promptInserting: false,
       generation: null,
       retired: false,
@@ -121,8 +122,90 @@
       }
     }
 
+    function handoffHost() {
+      try {
+        if (doc && doc.documentElement) return doc.documentElement;
+      } catch (err) { /* fall through */ }
+      return typeof globalScope !== 'undefined' ? globalScope : null;
+    }
+
+    function readDraftHandoff() {
+      try {
+        const host = handoffHost();
+        const store = host ? host.__museExtDraftHandoff : null;
+        return store && typeof store === 'object' ? store : null;
+      } catch (err) {
+        return null;
+      }
+    }
+
+    function writeDraftHandoff(store) {
+      try {
+        const host = handoffHost();
+        if (!host) return;
+        Object.defineProperty(host, '__museExtDraftHandoff', {
+          value: store,
+          configurable: true,
+          enumerable: false,
+          writable: true
+        });
+      } catch (err) { /* ignore */ }
+    }
+
+    function draftHandoffSnapshot() {
+      const nav = runtime.promptNav;
+      const inherited = runtime.promptInheritedNav;
+      let draft = null;
+      if (nav) draft = nav.draft;
+      else if (typeof runtime.promptDraftStash === 'string') draft = runtime.promptDraftStash;
+      else if (inherited) draft = inherited.draft;
+      let navState = null;
+      if (nav) {
+        navState = {
+          id: nav.id || null,
+          index: typeof nav.index === 'number' ? nav.index : 0,
+          draft: typeof nav.draft === 'string' ? nav.draft : null
+        };
+      } else if (inherited) {
+        navState = {
+          id: inherited.id || null,
+          index: typeof inherited.index === 'number' ? inherited.index : 0,
+          draft: typeof inherited.draft === 'string' ? inherited.draft : null
+        };
+      }
+      return { draft: typeof draft === 'string' ? draft : null, nav: navState };
+    }
+
+    function publishDraftHandoff() {
+      if (typeof runtime.generation !== 'number') return;
+      if (readGeneration() !== runtime.generation) return;
+      const snap = draftHandoffSnapshot();
+      writeDraftHandoff({
+        generation: runtime.generation,
+        draft: snap.draft,
+        nav: snap.nav
+      });
+    }
+
     function claimGeneration() {
       const previous = readGeneration();
+      let inherited = null;
+      try {
+        const store = readDraftHandoff();
+        if (store && typeof store.generation === 'number' && store.generation === previous) {
+          const draft = typeof store.draft === 'string' && store.draft.length > 0 ? store.draft : null;
+          const nav = store.nav && typeof store.nav === 'object' && typeof store.nav.draft === 'string'
+            ? {
+              id: store.nav.id || null,
+              index: typeof store.nav.index === 'number' ? store.nav.index : 0,
+              draft: store.nav.draft
+            }
+            : null;
+          inherited = { draft, nav };
+        }
+      } catch (err) {
+        inherited = null;
+      }
       const next = (typeof previous === 'number' ? previous : 0) + 1;
       runtime.generation = next;
       try {
@@ -131,6 +214,18 @@
           root.setAttribute(GENERATION_ATTR, String(next));
         }
       } catch (err) { /* ignore */ }
+      if (inherited) {
+        const draft = inherited.draft || (inherited.nav && inherited.nav.draft) || null;
+        if (typeof draft === 'string' && draft.length > 0) runtime.promptDraftStash = draft;
+        if (inherited.nav) {
+          runtime.promptInheritedNav = {
+            id: inherited.nav.id,
+            index: inherited.nav.index,
+            draft: inherited.nav.draft
+          };
+        }
+      }
+      publishDraftHandoff();
       return next;
     }
 
@@ -138,6 +233,9 @@
       if (runtime.retired) return;
       runtime.retired = true;
       runtime.retireReason = reason || null;
+      if (runtime.visual && runtime.visual.active) {
+        try { applyVisualFlag({ on: false, kind: runtime.visual.kind }); } catch (err) { /* ignore */ }
+      }
       try { stopPolling(); } catch (err) { /* ignore */ }
       for (const key of Object.keys(runtime.observers || {})) {
         const observer = runtime.observers[key];
@@ -663,6 +761,7 @@
     }
 
     function clearVisualOnVisible() {
+      if (!ensureActive()) return;
       if (!runtime.visual.active) return;
       const vis = visibilityState();
       if (vis.visible && vis.hasFocus) {
@@ -833,16 +932,26 @@
       runtime.promptHistoryConversationId = conversationId || null;
       runtime.promptNav = null;
       runtime.promptDraftStash = null;
+      runtime.promptInheritedNav = null;
       runtime.promptHistoryUserKeys = null;
       runtime.promptInserting = false;
+      publishDraftHandoff();
     }
 
     function exitPromptNav() {
       runtime.promptNav = null;
+      publishDraftHandoff();
     }
 
     function clearPromptDraftStash() {
       runtime.promptDraftStash = null;
+      publishDraftHandoff();
+    }
+
+    function cancelInheritedNav() {
+      if (!runtime.promptInheritedNav) return;
+      runtime.promptInheritedNav = null;
+      publishDraftHandoff();
     }
 
     function exitPromptNavPreservingDraft(editable) {
@@ -857,6 +966,29 @@
         runtime.promptDraftStash = draft;
       }
       runtime.promptNav = null;
+      runtime.promptInheritedNav = null;
+      publishDraftHandoff();
+    }
+
+    function maybeReconstructNav(editable) {
+      if (runtime.promptNav || !runtime.promptInheritedNav) return false;
+      const entries = runtime.promptHistoryEntries;
+      if (!entries || entries.length === 0) return false;
+      const inherited = runtime.promptInheritedNav;
+      let index = inherited.id ? entries.findIndex((entry) => entry.id === inherited.id) : -1;
+      if (index < 0) {
+        const fallback = typeof inherited.index === 'number' ? inherited.index : entries.length - 1;
+        index = Math.max(0, Math.min(fallback, entries.length - 1));
+      }
+      runtime.promptNav = {
+        index,
+        id: entries[index].id,
+        draft: inherited.draft,
+        editable
+      };
+      runtime.promptInheritedNav = null;
+      publishDraftHandoff();
+      return true;
     }
 
     function setPromptHistoryEnabled(enabled) {
@@ -1386,9 +1518,13 @@
       }
       if (key === 'Escape') {
         if (!runtime.promptNav) {
-          if (runtime.promptDraftStash === null || runtime.promptDraftStash === undefined) return false;
+          if (runtime.promptDraftStash === null || runtime.promptDraftStash === undefined) {
+            if (runtime.promptInheritedNav) cancelInheritedNav();
+            return false;
+          }
           const ok = setEditableText(editable, runtime.promptDraftStash);
           if (!ok) return false;
+          runtime.promptInheritedNav = null;
           clearPromptDraftStash();
           preventPromptEvent(event);
           return true;
@@ -1400,6 +1536,9 @@
         clearPromptDraftStash();
         preventPromptEvent(event);
         return true;
+      }
+      if (!runtime.promptNav && (key === 'ArrowDown' || key === 'ArrowUp')) {
+        maybeReconstructNav(editable);
       }
       if (key === 'ArrowDown' && !runtime.promptNav) return false;
       if (runtime.promptNav) {
@@ -1450,6 +1589,8 @@
       const ok = setEditableText(editable, target.text);
       if (!ok) return false;
       runtime.promptNav = { index: entries.length - 1, id: target.id, draft, editable };
+      runtime.promptInheritedNav = null;
+      publishDraftHandoff();
       preventPromptEvent(event);
       return true;
     }
@@ -1460,12 +1601,17 @@
       const found = findComposerEditable(event && event.target);
       if (runtime.promptNav) {
         if (found) exitPromptNavPreservingDraft(found.editable);
+      } else if (runtime.promptInheritedNav) {
+        cancelInheritedNav();
       }
     }
 
     function onPromptHistoryFocusOut(event) {
       if (!ensureActive()) return;
-      if (!runtime.promptNav) return;
+      if (!runtime.promptNav) {
+        if (runtime.promptInheritedNav) cancelInheritedNav();
+        return;
+      }
       const related = event && event.relatedTarget;
       if (related && findComposerEditable(related)) return;
       exitPromptNavPreservingDraft(runtime.promptNav.editable);
@@ -1473,7 +1619,10 @@
 
     function onPromptHistoryClick(event) {
       if (!ensureActive()) return;
-      if (!runtime.promptNav) return;
+      if (!runtime.promptNav) {
+        if (runtime.promptInheritedNav) cancelInheritedNav();
+        return;
+      }
       const found = findComposerEditable(event && event.target);
       if (found) exitPromptNavPreservingDraft(found.editable);
     }
@@ -1481,6 +1630,7 @@
     function onCompositionStart() {
       if (!ensureActive()) return;
       if (runtime.promptNav) exitPromptNavPreservingDraft(runtime.promptNav.editable);
+      else if (runtime.promptInheritedNav) cancelInheritedNav();
     }
 
 
@@ -1886,6 +2036,7 @@
       if (isSharePath(doc.location && doc.location.pathname)) return;
       claimGeneration();
       runtime.conversationId = currentConversationId();
+      runtime.promptHistoryConversationId = runtime.conversationId;
       runtime.lastTextChangeAt = now();
       bindWindowListeners();
       setupObservers();

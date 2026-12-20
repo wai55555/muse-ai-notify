@@ -119,6 +119,7 @@
     SUPPRESS_LOG: 'suppressLog',
     SUPPRESSED_APPROVALS: 'suppressedApprovals',
     AUTO_APPROVE_DISCARDABLE: 'autoApproveDiscardableTabs',
+    TAB_DIAGNOSTICS: 'tabDiagnostics',
     LEADER: 'leaderStamp'
   });
 
