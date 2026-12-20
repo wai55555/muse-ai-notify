@@ -416,3 +416,19 @@ test('list continuation toggle defaults on and writes its own setting', async ()
   assert.equal(saved.settings.global.listContinuation.enabled, false);
   assert.equal(ui.doc.getElementById('list-continuation-enabled').checked, false);
 });
+
+test('list continuation note describes bullet lists with - and 1. 2. in Japanese and English', async () => {
+  const ja = loadPopup({ lang: 'ja' });
+  await settle();
+  const jaNote = ja.doc.querySelector('[data-i18n="ui.listContinuation.note"]').textContent;
+  assert.ok(jaNote.indexOf('箇条書き') !== -1, jaNote);
+  assert.ok(jaNote.indexOf('-') !== -1, jaNote);
+  assert.ok(jaNote.indexOf('1. 2.') !== -1, jaNote);
+
+  const en = loadPopup({ lang: 'en' });
+  await settle();
+  const enNote = en.doc.querySelector('[data-i18n="ui.listContinuation.note"]').textContent;
+  assert.ok(/bullet/i.test(enNote), enNote);
+  assert.ok(enNote.indexOf('-') !== -1, enNote);
+  assert.ok(enNote.indexOf('1. 2.') !== -1, enNote);
+});

@@ -52,8 +52,11 @@
       promptHistoryIds: {},
       promptHistoryConversationId: null,
       promptHistoryBaseline: false,
+      promptHistoryUserKeys: null,
       listContinuationEnabled: false,
+      listContinuationDisabled: false,
       promptNav: null,
+      promptDraftStash: null,
       promptInserting: false
     };
 
@@ -245,7 +248,7 @@
       syncPromptHistory(messages.items);
       if (runtime.promptNav) {
         const composerRoot = dom.queryOne(doc, sel.composerRoot) || dom.queryOne(doc, sel.composerChrome);
-        if (hasComposerAttachments(composerRoot)) exitPromptNav();
+        if (hasComposerAttachments(composerRoot)) exitPromptNavPreservingDraft(runtime.promptNav.editable);
       }
       const stopActive = activeStops();
       const busy = dom.composerBusy(doc, sel);
@@ -700,10 +703,30 @@
       runtime.promptHistoryIds = {};
       runtime.promptHistoryConversationId = conversationId || null;
       runtime.promptNav = null;
+      runtime.promptDraftStash = null;
+      runtime.promptHistoryUserKeys = null;
       runtime.promptInserting = false;
     }
 
     function exitPromptNav() {
+      runtime.promptNav = null;
+    }
+
+    function clearPromptDraftStash() {
+      runtime.promptDraftStash = null;
+    }
+
+    function exitPromptNavPreservingDraft(editable) {
+      if (!runtime.promptNav) return;
+      const draft = runtime.promptNav.draft;
+      let current = null;
+      const target = runtime.promptNav.editable || editable;
+      if (target) {
+        try { current = readEditableText(target); } catch (err) { current = null; }
+      }
+      if (typeof draft === 'string' && draft.length > 0 && draft !== current) {
+        runtime.promptDraftStash = draft;
+      }
       runtime.promptNav = null;
     }
 
@@ -712,10 +735,11 @@
       const was = runtime.promptHistoryEnabled === true;
       runtime.promptHistoryEnabled = next;
       if (!next) {
-        exitPromptNav();
+        if (runtime.promptNav) exitPromptNavPreservingDraft(runtime.promptNav.editable);
         runtime.promptHistoryEntries = [];
         runtime.promptHistoryIds = {};
         runtime.promptHistoryBaseline = true;
+        runtime.promptHistoryUserKeys = null;
         try {
           const items = dom.collectMessages(doc, sel).items || [];
           items.forEach((item, index) => {
@@ -796,6 +820,21 @@
       }
       const entries = runtime.promptHistoryEntries;
       const findEntry = (id) => entries.find((entry) => entry.id === id) || null;
+      const currentUserKeys = [];
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        if (!item || item.role !== 'user') continue;
+        currentUserKeys.push(String(item.id || ('idx-' + i)) + '|' + String(item.text || ''));
+      }
+      let sendDetected = false;
+      const previousUserKeys = runtime.promptHistoryUserKeys;
+      if (Array.isArray(previousUserKeys) && currentUserKeys.length > previousUserKeys.length) {
+        sendDetected = true;
+        for (let i = 0; i < previousUserKeys.length; i += 1) {
+          if (currentUserKeys[i] !== previousUserKeys[i]) { sendDetected = false; break; }
+        }
+      }
+      runtime.promptHistoryUserKeys = currentUserKeys;
       let added = false;
       for (let i = 0; i < items.length; i += 1) {
         const item = items[i];
@@ -824,6 +863,17 @@
         if ((before && before.text === text) || (after && after.text === text)) continue;
         entries.splice(insertAt, 0, { id, text });
         added = true;
+      }
+      if (sendDetected) {
+        clearPromptDraftStash();
+        if (runtime.promptNav) {
+          const navEditable = runtime.promptNav.editable;
+          let navText = null;
+          if (navEditable) {
+            try { navText = readEditableText(navEditable); } catch (err) { navText = null; }
+          }
+          if (navText !== null && navText.length === 0) exitPromptNav();
+        }
       }
       if (added) {
         prunePromptHistory();
@@ -904,6 +954,17 @@
 
     function normalizeEditableText(text) {
       return String(text || '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').replace(/\n+$/g, '');
+    }
+
+    function normalizeForComparison(text) {
+      return String(text || '')
+        .replace(/\r\n?/g, '\n')
+        .replace(/\u00a0/g, ' ')
+        .split('\n')
+        .map((line) => line.replace(/[ \t\u3000]+$/g, ''))
+        .join('\n')
+        .replace(/\n{2,}/g, '\n')
+        .replace(/\n+$/g, '');
     }
 
     function hasComposerAttachments(root) {
@@ -1047,24 +1108,122 @@
       return out;
     }
 
+    function rectTopOfRange(range) {
+      if (!range) return null;
+      try {
+        let rect = null;
+        if (typeof range.getClientRects === 'function') {
+          const rects = range.getClientRects();
+          if (rects && rects.length > 0) rect = rects[0];
+        }
+        if (!rect && typeof range.getBoundingClientRect === 'function') {
+          rect = range.getBoundingClientRect();
+        }
+        if (!rect) return null;
+        const top = typeof rect.top === 'number' ? rect.top : NaN;
+        if (!isFinite(top)) return null;
+        if (typeof rect.height === 'number' && rect.height <= 0) return null;
+        return top;
+      } catch (err) {
+        return null;
+      }
+    }
+
+    function computedStyleOf(el) {
+      try {
+        if (win && typeof win.getComputedStyle === 'function') return win.getComputedStyle(el);
+        if (doc && doc.defaultView && typeof doc.defaultView.getComputedStyle === 'function') {
+          return doc.defaultView.getComputedStyle(el);
+        }
+      } catch (err) { /* ignore */ }
+      return null;
+    }
+
+    function lineHeightOf(el, style) {
+      if (!style) return null;
+      const raw = style.lineHeight;
+      let value = NaN;
+      if (typeof raw === 'string' && raw.trim() !== '' && raw.trim() !== 'normal') {
+        value = parseFloat(raw);
+      } else if (raw === 'normal' || raw === undefined || raw === null || raw === '') {
+        const fontSize = parseFloat(style.fontSize);
+        if (isFinite(fontSize) && fontSize > 0) value = fontSize * 1.2;
+      }
+      if (!isFinite(value) || value <= 0) return null;
+      return value;
+    }
+
+    function caretRectTop(el) {
+      try {
+        const selection = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
+        if (!selection || selection.rangeCount <= 0) return null;
+        const range = selection.getRangeAt(0);
+        if (!range) return null;
+        if (range.startContainer && range.startContainer !== el && !isDescendantOf(range.startContainer, el)) return null;
+        return rectTopOfRange(range);
+      } catch (err) {
+        return null;
+      }
+    }
+
+    function firstLineTopOf(el, style) {
+      try {
+        if (doc && typeof doc.createRange === 'function') {
+          const startRange = doc.createRange();
+          if (startRange) {
+            if (typeof startRange.selectNodeContents === 'function') startRange.selectNodeContents(el);
+            else if (typeof startRange.setStart === 'function') startRange.setStart(el, 0);
+            if (typeof startRange.collapse === 'function') startRange.collapse(true);
+            const top = rectTopOfRange(startRange);
+            if (top !== null) return top;
+          }
+        }
+      } catch (err) { /* try fallback */ }
+      try {
+        if (typeof el.scrollTop === 'number' && el.scrollTop > 0) return null;
+        if (typeof el.getBoundingClientRect !== 'function') return null;
+        const box = el.getBoundingClientRect();
+        if (!box || typeof box.top !== 'number' || !isFinite(box.top)) return null;
+        if (!style) return null;
+        const paddingTop = parseFloat(style.paddingTop);
+        if (!isFinite(paddingTop)) return null;
+        return box.top + paddingTop;
+      } catch (err) {
+        return null;
+      }
+    }
+
+    function isDisplayFirstLine(el, text) {
+      const style = computedStyleOf(el);
+      const caretTop = caretRectTop(el);
+      if (caretTop === null) return false;
+      const firstTop = firstLineTopOf(el, style);
+      if (firstTop === null) return false;
+      const lineHeight = lineHeightOf(el, style);
+      if (lineHeight === null) return false;
+      const diff = caretTop - firstTop;
+      if (!isFinite(diff)) return false;
+      if (diff < -lineHeight * 0.5) return false;
+      try {
+        if (typeof el.getBoundingClientRect === 'function') {
+          const box = el.getBoundingClientRect();
+          if (box && typeof box.height === 'number' && isFinite(box.height) && box.height > 0 && diff > box.height) {
+            return false;
+          }
+        }
+      } catch (err) { /* ignore */ }
+      return diff < lineHeight * 0.5;
+    }
+
     function isFirstLine(el) {
       const text = readEditableText(el);
       if (!text) return true;
       const tag = el.tagName || '';
-      if (tag === 'TEXTAREA' || tag === 'INPUT' || typeof el.selectionStart === 'number') {
+      if (tag === 'TEXTAREA' || tag === 'INPUT') {
         const start = typeof el.selectionStart === 'number' ? el.selectionStart : text.length;
         return text.slice(0, start).indexOf('\n') === -1;
       }
-      try {
-        const selection = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
-        if (selection && selection.rangeCount > 0) {
-          const range = selection.getRangeAt(0);
-          if (range && isDescendantOf(range.startContainer, el)) {
-            return textBeforeCaret(el, range).indexOf('\n') === -1;
-          }
-        }
-      } catch (err) { /* ignore */ }
-      return false;
+      return isDisplayFirstLine(el, text);
     }
 
     function preventPromptEvent(event) {
@@ -1092,28 +1251,37 @@
         return false;
       }
       if (navKeys.indexOf(key) !== -1) {
-        if (runtime.promptNav) exitPromptNav();
+        if (runtime.promptNav) exitPromptNavPreservingDraft(editable);
         return false;
       }
       if (key === 'Escape') {
-        if (!runtime.promptNav) return false;
+        if (!runtime.promptNav) {
+          if (runtime.promptDraftStash === null || runtime.promptDraftStash === undefined) return false;
+          const ok = setEditableText(editable, runtime.promptDraftStash);
+          if (!ok) return false;
+          clearPromptDraftStash();
+          preventPromptEvent(event);
+          return true;
+        }
         const draft = runtime.promptNav.draft;
         const ok = setEditableText(editable, draft);
+        if (!ok) return false;
         exitPromptNav();
-        if (ok) preventPromptEvent(event);
-        return ok;
+        clearPromptDraftStash();
+        preventPromptEvent(event);
+        return true;
       }
       if (key === 'ArrowDown' && !runtime.promptNav) return false;
       if (runtime.promptNav) {
         const entries = runtime.promptHistoryEntries;
-        if (entries.length === 0) { exitPromptNav(); return false; }
+        if (entries.length === 0) { exitPromptNavPreservingDraft(editable); return false; }
         let index = entries.findIndex((entry) => entry.id === runtime.promptNav.id);
         if (index < 0) index = Math.max(0, Math.min(runtime.promptNav.index || 0, entries.length - 1));
         if (key === 'ArrowUp') {
           if (index <= 0) return false;
           index -= 1;
           const ok = setEditableText(editable, entries[index].text);
-          if (!ok) { exitPromptNav(); return false; }
+          if (!ok) return false;
           runtime.promptNav.index = index;
           runtime.promptNav.id = entries[index].id;
           preventPromptEvent(event);
@@ -1122,7 +1290,7 @@
         if (index < entries.length - 1) {
           index += 1;
           const ok = setEditableText(editable, entries[index].text);
-          if (!ok) { exitPromptNav(); return false; }
+          if (!ok) return false;
           runtime.promptNav.index = index;
           runtime.promptNav.id = entries[index].id;
           preventPromptEvent(event);
@@ -1130,9 +1298,11 @@
         }
         const draft = runtime.promptNav.draft;
         const ok = setEditableText(editable, draft);
+        if (!ok) return false;
         exitPromptNav();
-        if (ok) preventPromptEvent(event);
-        return ok;
+        clearPromptDraftStash();
+        preventPromptEvent(event);
+        return true;
       }
       // Entering history is via ArrowUp only, from the first line.
       if (key !== 'ArrowUp') return false;
@@ -1140,34 +1310,43 @@
       if (entries.length === 0) return false;
       if (hasComposerAttachments(found.root)) return false;
       if (!isFirstLine(editable)) return false;
-      const draft = readEditableText(editable);
+      const current = readEditableText(editable);
+      let draft = current;
+      if (typeof runtime.promptDraftStash === 'string' && runtime.promptDraftStash.length > 0) {
+        draft = runtime.promptDraftStash;
+        if (runtime.promptDraftStash === current) clearPromptDraftStash();
+      }
       const target = entries[entries.length - 1];
       const ok = setEditableText(editable, target.text);
       if (!ok) return false;
-      runtime.promptNav = { index: entries.length - 1, id: target.id, draft };
+      runtime.promptNav = { index: entries.length - 1, id: target.id, draft, editable };
       preventPromptEvent(event);
       return true;
     }
 
     function onPromptHistoryInput(event) {
-      if (runtime.promptInserting || !runtime.promptNav) return;
-      if (findComposerEditable(event && event.target)) exitPromptNav();
+      if (runtime.promptInserting) return;
+      const found = findComposerEditable(event && event.target);
+      if (runtime.promptNav) {
+        if (found) exitPromptNavPreservingDraft(found.editable);
+      }
     }
 
     function onPromptHistoryFocusOut(event) {
       if (!runtime.promptNav) return;
       const related = event && event.relatedTarget;
       if (related && findComposerEditable(related)) return;
-      exitPromptNav();
+      exitPromptNavPreservingDraft(runtime.promptNav.editable);
     }
 
     function onPromptHistoryClick(event) {
       if (!runtime.promptNav) return;
-      if (findComposerEditable(event && event.target)) exitPromptNav();
+      const found = findComposerEditable(event && event.target);
+      if (found) exitPromptNavPreservingDraft(found.editable);
     }
 
     function onCompositionStart() {
-      if (runtime.promptNav) exitPromptNav();
+      if (runtime.promptNav) exitPromptNavPreservingDraft(runtime.promptNav.editable);
     }
 
 
@@ -1279,6 +1458,7 @@
       if (!doc || typeof doc.execCommand !== 'function') return false;
       const saved = snapshotSelection(el);
       try {
+        // C1: insert into the existing selection/caret without replacing it.
         const tag = el.tagName || '';
         if (tag === 'TEXTAREA' || tag === 'INPUT') {
           const at = typeof el.selectionStart === 'number' ? el.selectionStart : 0;
@@ -1286,15 +1466,6 @@
             if (typeof el.setSelectionRange === 'function') el.setSelectionRange(at, at);
             else { el.selectionStart = at; el.selectionEnd = at; }
           } catch (err) { /* ignore */ }
-        } else {
-          const selection = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
-          const range = selection && selection.rangeCount ? selection.getRangeAt(0) : null;
-          if (selection && range && typeof range.cloneRange === 'function'
-            && typeof selection.removeAllRanges === 'function' && typeof selection.addRange === 'function') {
-            const cloned = range.cloneRange();
-            selection.removeAllRanges();
-            selection.addRange(cloned);
-          }
         }
         const ok = !!doc.execCommand('insertText', false, insertText);
         if (!ok) restoreSelection(el, saved);
@@ -1340,8 +1511,131 @@
       }
     }
 
+    function findTextPoint(el, targetOffset) {
+      const blockTags = ['DIV', 'P', 'LI', 'TR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'PRE'];
+      let remaining = Math.max(0, typeof targetOffset === 'number' ? targetOffset : 0);
+      let last = null;
+      let started = false;
+      let lastChar = '';
+      const pointBeforeNode = (node) => {
+        const parent = node.parentElement || el;
+        const siblings = parent.childNodes || parent.children || [];
+        const idx = siblings.indexOf(node);
+        return { node: parent, offset: idx >= 0 ? idx : 0 };
+      };
+      const pointAfterNode = (node) => {
+        const parent = node.parentElement || el;
+        const siblings = parent.childNodes || parent.children || [];
+        const idx = siblings.indexOf(node);
+        return { node: parent, offset: idx >= 0 ? idx + 1 : siblings.length };
+      };
+      const walk = (node) => {
+        if (!node) return null;
+        if (node.nodeType === 3) {
+          const value = String(node.nodeValue || '');
+          last = { node, offset: value.length };
+          if (remaining <= value.length) return { node, offset: remaining };
+          remaining -= value.length;
+          if (value.length > 0) {
+            started = true;
+            lastChar = value.charAt(value.length - 1);
+          }
+          return null;
+        }
+        if (node.nodeType !== 1) return null;
+        if ((node.tagName || '') === 'BR') {
+          if (remaining === 0) return pointBeforeNode(node);
+          remaining -= 1;
+          started = true;
+          lastChar = '\n';
+          return null;
+        }
+        const isBlock = node !== el && blockTags.indexOf(node.tagName || '') !== -1;
+        if (isBlock && started && lastChar !== '\n') {
+          if (remaining === 0) return pointBeforeNode(node);
+          remaining -= 1;
+          lastChar = '\n';
+        }
+        const children = node.childNodes || node.children || [];
+        for (let i = 0; i < children.length; i += 1) {
+          const found = walk(children[i]);
+          if (found) return found;
+        }
+        if (isBlock && started && lastChar !== '\n') {
+          if (remaining === 0) return pointAfterNode(node);
+          remaining -= 1;
+          lastChar = '\n';
+        }
+        return null;
+      };
+      const point = walk(el);
+      if (point) return point;
+      return last || { node: el, offset: 0 };
+    }
+
+    function placeCaretAtOffset(el, offset) {
+      const tag = el.tagName || '';
+      if (tag === 'TEXTAREA' || tag === 'INPUT') {
+        const len = String(el.value == null ? '' : el.value).length;
+        const at = Math.max(0, Math.min(typeof offset === 'number' ? offset : 0, len));
+        try {
+          if (typeof el.setSelectionRange === 'function') el.setSelectionRange(at, at);
+          else { el.selectionStart = at; el.selectionEnd = at; }
+          return true;
+        } catch (err) {
+          return false;
+        }
+      }
+      try {
+        const selection = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
+        const range = doc && typeof doc.createRange === 'function' ? doc.createRange() : null;
+        if (!selection || !range) return false;
+        const point = findTextPoint(el, offset);
+        if (typeof range.setStart === 'function') {
+          range.setStart(point.node, point.offset);
+          if (typeof range.collapse === 'function') range.collapse(true);
+        } else {
+          return false;
+        }
+        if (typeof selection.removeAllRanges === 'function' && typeof selection.addRange === 'function') {
+          selection.removeAllRanges();
+          selection.addRange(range);
+          return true;
+        }
+      } catch (err) { /* ignore */ }
+      return false;
+    }
+
+    function restoreListDraft(el, draftText, caret) {
+      let restored = false;
+      try { restored = setEditableText(el, draftText); } catch (err) { restored = false; }
+      if (!restored) {
+        try {
+          const tag = el.tagName || '';
+          if (tag === 'TEXTAREA' || tag === 'INPUT') el.value = draftText;
+          else el.textContent = draftText;
+          dispatchPromptInput(el, draftText);
+          restored = normalizeForComparison(readEditableText(el)) === normalizeForComparison(draftText);
+        } catch (err) { restored = false; }
+      }
+      if (restored) placeCaretAtOffset(el, caret);
+      return restored;
+    }
+
+    function listContinuationExpectedText(info, plan) {
+      if (!plan) return info.text;
+      if (plan.type === 'continue') {
+        return info.text.slice(0, info.caret) + plan.insert + info.text.slice(info.caret);
+      }
+      if (plan.type === 'exit') {
+        const from = info.caret - plan.deleteBefore;
+        return info.text.slice(0, from) + info.text.slice(info.caret);
+      }
+      return info.text;
+    }
+
     function onListContinuationKeyDown(event) {
-      if (!runtime.listContinuationEnabled) return false;
+      if (!runtime.listContinuationEnabled || runtime.listContinuationDisabled) return false;
       if (!event || event.key !== 'Enter' || !event.shiftKey) return false;
       if (event.ctrlKey || event.metaKey || event.altKey) return false;
       if (event.isComposing || event.keyCode === 229) return false;
@@ -1355,13 +1649,27 @@
         ? Muse.listContinuation.planListContinuation(info.text, info.caret)
         : null;
       if (!plan) return false;
+      const draftText = readEditableText(editable);
+      const expected = listContinuationExpectedText(info, plan);
       let ok = false;
       if (plan.type === 'continue') {
         ok = execInsertAtCaret(editable, plan.insert);
       } else if (plan.type === 'exit') {
         ok = execDeleteBefore(editable, info.caret, plan.deleteBefore);
       }
-      if (!ok) return false;
+      const actual = readEditableText(editable);
+      const matched = ok && normalizeForComparison(actual) === normalizeForComparison(expected);
+      if (!matched) {
+        const unchanged = normalizeForComparison(actual) === normalizeForComparison(draftText);
+        runtime.listContinuationDisabled = true;
+        if (unchanged) return false;
+        const restored = restoreListDraft(editable, draftText, info.caret);
+        if (!restored) {
+          preventPromptEvent(event);
+          return true;
+        }
+        return false;
+      }
       preventPromptEvent(event);
       return true;
     }
