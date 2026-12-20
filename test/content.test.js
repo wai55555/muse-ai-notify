@@ -2035,6 +2035,7 @@ test('contenteditable restoration failure records failure diagnostics without re
   assert.equal(ctx.runtime.onListContinuationKeyDown(event), false);
   assert.equal(event.defaultPrevented, false);
   textNode.nodeValue = '- item\n';
+  display = '- item\n';
   currentRange = { startContainer: textNode, startOffset: 7, collapsed: true, cloneRange() { return this; }, toString() { return ''; } };
   await settleListTimers();
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
@@ -3117,6 +3118,7 @@ test('prevented beforeinput without later insertion keeps the clean newline with
   assert.ok(failure, 'clean uninserted marker is recorded for diagnostics');
   assert.equal(failure.path, 'list-continue');
   assert.equal(failure.stage, 'async-verify');
+  assert.equal(failure.reason, 'clean-noop');
   assert.equal(failure.readbackEmpty, false);
   assert.equal(failure.restored, false);
 });
@@ -3482,7 +3484,7 @@ test('mouse send button click cancels verification before the message DOM appear
   await new Promise((resolve) => setTimeout(resolve, 8));
   assert.equal(area.value, '- item\n- ');
   const composer = doc.querySelector('[data-hatch-composer-root]');
-  const sendButton = h('button', {});
+  const sendButton = h('button', { 'aria-label': 'Send' });
   composer.appendChild(sendButton);
   sendButton.dispatchEvent({ type: 'click', target: sendButton, preventDefault() {}, stopPropagation() {} });
   area.value = '';
@@ -3724,4 +3726,241 @@ test('mirror rejects out-of-range fractional correction and outside-range marker
   const outsideDiag = outside.ctx.runtime.snapshot().displayLineCheck;
   assert.equal(outsideDiag.rectSource, 'mirror-height');
   assert.equal(outsideDiag.result, 'first-line');
+});
+
+/* Fix tests: post-newline mismatch, send-button filter, insertion suppression, nav exit, diagnostics */
+
+test('host empty right after default newline restores the draft, disables, and records failure', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- secret item');
+  stubTextareaExec(doc, area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  area.value = '';
+  area.selectionStart = area.selectionEnd = 0;
+  await settleListTimers();
+  assert.equal(area.value, '- secret item');
+  assert.equal(area.selectionStart, 13);
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+  const failure = ctx.runtime.runtime.listContinuationFailure;
+  assert.equal(failure.method, 'default-newline');
+  assert.equal(failure.reason, 'corrupt-after-newline-restored');
+  assert.equal(failure.readbackEmpty, true);
+  assert.equal(failure.restored, true);
+});
+
+test('delayed newline that is still absent at the timer is recorded and disabled', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  await settleListTimers();
+  assert.equal(area.value, '- item');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure.method, 'default-newline');
+  assert.equal(ctx.runtime.runtime.listContinuationFailure.readbackEmpty, false);
+});
+
+test('non-corrupt host transformation after newline records a diagnostic without disabling', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  area.value = '- item\n  * ';
+  area.selectionStart = area.selectionEnd = area.value.length;
+  await settleListTimers();
+  assert.equal(area.value, '- item\n  * ');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+  const failure = ctx.runtime.runtime.listContinuationFailure;
+  assert.equal(failure.method, 'default-newline');
+  assert.equal(failure.reason, 'unexpected-after-newline');
+  assert.equal(failure.readbackEmpty, false);
+  assert.equal(failure.restored, false);
+});
+
+test('non-send composer button clicks and untrusted clicks do not cancel verification', async () => {
+  for (const row of [
+    { label: 'Attach file', isTrusted: true },
+    { label: 'Send', isTrusted: false }
+  ]) {
+    const doc = buildMuseDom({ messages: [{ id: 'u1', role: 'user', text: 'alpha' }] });
+    const ctx = loadContent(doc, { verifyDelayMs: 40 });
+    ctx.runtime.setListContinuationEnabled(true);
+    ctx.runtime.start();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const area = addTextarea(doc, '- item');
+    stubTextareaExec(doc, area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+    applyTextareaNewline(area);
+    await new Promise((resolve) => setTimeout(resolve, 8));
+    const composer = doc.querySelector('[data-hatch-composer-root]');
+    const button = h('button', { 'aria-label': row.label });
+    composer.appendChild(button);
+    button.dispatchEvent({
+      type: 'click', target: button, isTrusted: row.isTrusted,
+      preventDefault() {}, stopPropagation() {}
+    });
+    area.value = '';
+    area.selectionStart = area.selectionEnd = 0;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(area.value, '- item', row.label + ' click is not treated as send');
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+    assert.equal(ctx.runtime.runtime.listContinuationFailure.stage, 'async-verify');
+    ctx.runtime.stop();
+  }
+});
+
+test('self marker input is suppressed and consumed by actual insertion state', async () => {
+  const doc = buildMuseDom({ messages: [{ id: 'u1', role: 'user', text: 'alpha' }] });
+  const ctx = loadContent(doc, { verifyDelayMs: 40 });
+  ctx.runtime.setListContinuationEnabled(true);
+  ctx.runtime.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const area = addTextarea(doc, '- item');
+  doc.execCommand = () => false;
+  area.addEventListener('beforeinput', (event) => {
+    if (event.inputType === 'insertText' && event.data === '- ') {
+      event.preventDefault();
+      setTimeout(() => {
+        const start = area.selectionStart;
+        const end = area.selectionEnd;
+        area.value = area.value.slice(0, start) + event.data + area.value.slice(end);
+        area.selectionStart = area.selectionEnd = start + event.data.length;
+        area.dispatchEvent({
+          type: 'input', target: area, inputType: 'insertReplacementText', data: null,
+          preventDefault() {}, stopPropagation() {}
+        });
+      }, 5);
+    }
+  });
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  const seqBefore = ctx.runtime.runtime.listUserSeq;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(area.value, '- item\n- ');
+  assert.equal(ctx.runtime.runtime.listUserSeq, seqBefore, 'self insertion input is not counted as user edit');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+  assert.equal(ctx.runtime.runtime.listPendingInsertions.length, 0, 'suppression entry is consumed');
+
+  ctx.runtime.onPromptHistoryInput({ target: area, inputType: 'insertText', data: '- ' });
+  assert.equal(ctx.runtime.runtime.listUserSeq, seqBefore + 1, 'later same-string input is recorded after consumption');
+  ctx.runtime.stop();
+});
+
+test('user input with the marker string during a pending window is still recorded', async () => {
+  const doc = buildMuseDom({ messages: [{ id: 'u1', role: 'user', text: 'alpha' }] });
+  const ctx = loadContent(doc, { verifyDelayMs: 40 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  doc.execCommand = () => false;
+  area.addEventListener('beforeinput', (event) => {
+    if (event.inputType === 'insertText' && event.data === '- ') event.preventDefault();
+  });
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  area.value = '- - item\n';
+  area.selectionStart = area.selectionEnd = 2;
+  ctx.runtime.onPromptHistoryInput({ target: area, inputType: 'insertText', data: '- ' });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(area.value, '- - item\n', 'user marker input is not overwritten by restore');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+});
+
+test('outside-composer input still exits prompt history navigation', () => {
+  const doc = twoEntryDoc();
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const editable = addEditable(doc, 'my draft');
+  editable.selectionStart = 0;
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), true);
+  assert.equal(editable.textContent, 'beta');
+  const outside = h('textarea', {});
+  outside.value = 'outside input';
+  doc.body.appendChild(outside);
+  ctx.runtime.onPromptHistoryInput({ target: outside, inputType: 'insertFromPaste' });
+  assert.equal(ctx.runtime.runtime.promptNav, null, 'outside input exits prompt history navigation');
+  assert.equal(ctx.runtime.runtime.promptDraftStash, 'my draft');
+  assert.equal(editable.textContent, 'beta');
+});
+
+test('corruptionSeen preserves the existing sync failure diagnostic during pending verification', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc, { verifyDelayMs: 25 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  let calls = 0;
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    calls += 1;
+    if (calls === 1) {
+      area.value = '';
+      area.selectionStart = area.selectionEnd = 0;
+      return true;
+    }
+    const start = area.selectionStart;
+    const end = area.selectionEnd;
+    area.value = area.value.slice(0, start) + value + area.value.slice(end);
+    area.selectionStart = area.selectionEnd = start + value.length;
+    return true;
+  };
+  area.addEventListener('beforeinput', (event) => {
+    if (event.inputType === 'insertText' && event.data === '- ') event.preventDefault();
+  });
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(area.value, '- item\n');
+  const failure = ctx.runtime.runtime.listContinuationFailure;
+  assert.ok(failure);
+  assert.notEqual(failure.reason, 'clean-noop', 'corruption failure is not overwritten by clean-noop');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+});
+
+test('non-success cancellations do not clear an existing failure diagnostic', async () => {
+  const doc = buildMuseDom({ messages: [{ id: 'u1', role: 'user', text: 'alpha' }] });
+  const ctx = loadContent(doc, { verifyDelayMs: 40 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await new Promise((resolve) => setTimeout(resolve, 8));
+  const stale = {
+    at: 1, path: 'list-exit', stage: 'sync-verify', method: 'exec-delete',
+    reason: 'corrupt-restored', readbackEmpty: false, restored: true
+  };
+  ctx.runtime.runtime.listContinuationFailure = stale;
+  doc.location.pathname = '/c/conv-beta-456';
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(ctx.runtime.runtime.listContinuationFailure, stale, 'conversation mismatch does not clear failure');
+});
+
+test('expired pending insertion entries are pruned when registering a new continuation', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc, { verifyDelayMs: 10 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(ctx.runtime.runtime.listPendingInsertions.length, 1);
+  ctx.clock.value += 5000;
+  area.value = '- item';
+  area.selectionStart = area.selectionEnd = 6;
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(ctx.runtime.runtime.listPendingInsertions.length, 1, 'expired entry is pruned on registration');
 });

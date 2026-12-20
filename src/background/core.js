@@ -1117,6 +1117,7 @@
         path: code(raw.path, ['list-continue', 'list-exit']),
         stage: code(raw.stage, ['sync-verify', 'async-verify']),
         method: typeof raw.method === 'string' && /^[a-z][a-z0-9-]*$/.test(raw.method) ? raw.method : null,
+        reason: typeof raw.reason === 'string' && /^[a-z][a-z0-9-]*$/.test(raw.reason) ? raw.reason : null,
         readbackEmpty: raw.readbackEmpty === true,
         restored: raw.restored === true
       };

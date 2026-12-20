@@ -2125,7 +2125,7 @@ test('diagnostics retain list continuation failure and display line materials wi
   ctx.tabSnapshots[1] = snapshot({
     listContinuationFailure: {
       at: 123, path: 'list-continue', stage: 'async-verify', method: 'exec-insert-text',
-      readbackEmpty: true, restored: true, body: 'secret draft body'
+      reason: 'async-corrupt-restored', readbackEmpty: true, restored: true, body: 'secret draft body'
     },
     displayLineCheck: {
       at: 124, elementType: 'textarea', cursorTop: 30, firstTop: 10, lineHeight: 20, diff: 20,
@@ -2139,7 +2139,7 @@ test('diagnostics retain list continuation failure and display line materials wi
   const entry = diagnostics.tabs.find((item) => item.tabId === 1);
   assert.deepEqual(plain(entry.listContinuationFailure), {
     at: 123, path: 'list-continue', stage: 'async-verify', method: 'exec-insert-text',
-    readbackEmpty: true, restored: true
+    reason: 'async-corrupt-restored', readbackEmpty: true, restored: true
   });
   assert.deepEqual(plain(entry.displayLineCheck), {
     at: 124, elementType: 'textarea', cursorTop: 30, firstTop: 10, lineHeight: 20, diff: 20,
