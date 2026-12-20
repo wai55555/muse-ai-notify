@@ -57,11 +57,133 @@
       listContinuationDisabled: false,
       promptNav: null,
       promptDraftStash: null,
-      promptInserting: false
+      promptInserting: false,
+      generation: null,
+      retired: false,
+      retireReason: null,
+      lifecycleTimer: null
     };
+
+    const GENERATION_ATTR = 'data-muse-ext-generation';
+    const listenerCleanups = [];
 
     /* ------------------------------------------------------------------ */
     /* ------------------------------------------------------------------ */
+
+    function addTrackedListener(target, type, handler, capture) {
+      if (!target || typeof target.addEventListener !== 'function') return;
+      try {
+        target.addEventListener(type, handler, capture);
+      } catch (err) {
+        return;
+      }
+      listenerCleanups.push(() => {
+        try {
+          if (typeof target.removeEventListener === 'function') {
+            target.removeEventListener(type, handler, capture);
+          }
+        } catch (err) { /* ignore */ }
+      });
+    }
+
+    function addTrackedChromeListener(event, handler) {
+      if (!event || typeof event.addListener !== 'function') return;
+      try {
+        event.addListener(handler);
+      } catch (err) {
+        return;
+      }
+      listenerCleanups.push(() => {
+        try {
+          if (typeof event.removeListener === 'function') event.removeListener(handler);
+        } catch (err) { /* ignore */ }
+      });
+    }
+
+    function runtimeAvailable() {
+      try {
+        return !!(chromeApi && chromeApi.runtime && chromeApi.runtime.id);
+      } catch (err) {
+        return false;
+      }
+    }
+
+    function readGeneration() {
+      try {
+        const root = doc && doc.documentElement;
+        if (!root || typeof root.getAttribute !== 'function') return null;
+        const raw = root.getAttribute(GENERATION_ATTR);
+        if (raw === null || raw === undefined) return null;
+        const value = parseInt(raw, 10);
+        return isFinite(value) && value > 0 ? value : null;
+      } catch (err) {
+        return null;
+      }
+    }
+
+    function claimGeneration() {
+      const previous = readGeneration();
+      const next = (typeof previous === 'number' ? previous : 0) + 1;
+      runtime.generation = next;
+      try {
+        const root = doc && doc.documentElement;
+        if (root && typeof root.setAttribute === 'function') {
+          root.setAttribute(GENERATION_ATTR, String(next));
+        }
+      } catch (err) { /* ignore */ }
+      return next;
+    }
+
+    function retire(reason) {
+      if (runtime.retired) return;
+      runtime.retired = true;
+      runtime.retireReason = reason || null;
+      try { stopPolling(); } catch (err) { /* ignore */ }
+      for (const key of Object.keys(runtime.observers || {})) {
+        const observer = runtime.observers[key];
+        if (observer && typeof observer.disconnect === 'function') {
+          try { observer.disconnect(); } catch (err) { /* ignore */ }
+        }
+      }
+      runtime.observers = {};
+      runtime.observedScopes = {};
+      if (runtime.observerTimer) {
+        clearTimeout(runtime.observerTimer);
+        runtime.observerTimer = null;
+      }
+      if (runtime.wakeTimer) {
+        clearTimeout(runtime.wakeTimer);
+        runtime.wakeTimer = null;
+      }
+      if (runtime.lifecycleTimer) {
+        clearInterval(runtime.lifecycleTimer);
+        runtime.lifecycleTimer = null;
+      }
+      while (listenerCleanups.length > 0) {
+        const cleanup = listenerCleanups.pop();
+        try { cleanup(); } catch (err) { /* ignore */ }
+      }
+    }
+
+    function ensureActive() {
+      if (runtime.retired) return false;
+      if (!runtimeAvailable()) {
+        retire('invalidated');
+        return false;
+      }
+      if (typeof runtime.generation === 'number') {
+        const current = readGeneration();
+        if (typeof current === 'number' && current !== runtime.generation) {
+          retire('stale-generation');
+          return false;
+        }
+        if (current === null) {
+          retire('stale-generation');
+          return false;
+        }
+      }
+      return true;
+    }
 
     function send(message) {
       if (!chromeApi || !chromeApi.runtime || typeof chromeApi.runtime.sendMessage !== 'function') return;
@@ -349,6 +471,9 @@
         visibility,
         rows: rowsSnapshot(),
         learnedNames: Object.keys(runtime.learnedNames).length,
+        contentGeneration: typeof runtime.generation === 'number' ? runtime.generation : null,
+        listContinuationAutoDisabled: runtime.listContinuationDisabled === true,
+        composerDetected: !!(dom.queryOne(doc, sel.composerRoot) || dom.queryOne(doc, sel.composerChrome)),
         healthCode: deadShell ? HEALTH_CODE.DEAD_SHELL : (messages.hasLog ? HEALTH_CODE.OK : HEALTH_CODE.SELECTOR_MISSING)
       };
       runtime.lastSnapshot = snapshotData;
@@ -611,6 +736,7 @@
         runtime.pollIdleTicks = 0;
         if (runtime.pollTimer === null) {
           runtime.pollTimer = setInterval(() => {
+            if (!ensureActive()) return;
             const data = snapshot();
             const busy = isActiveState(data);
             if (!busy) {
@@ -640,6 +766,7 @@
     }
 
     function onMutation() {
+      if (!ensureActive()) return;
       const data = snapshot();
       ensurePolling(isActiveState(data));
       sendSnapshot('mutation', false);
@@ -659,6 +786,7 @@
     }
 
     function onPushWake() {
+      if (!ensureActive()) return;
       if (runtime.wakeTimer) clearTimeout(runtime.wakeTimer);
       runtime.wakeTimer = setTimeout(() => {
         runtime.wakeTimer = null;
@@ -668,6 +796,7 @@
     }
 
     function onUserStopClick(event) {
+      if (!ensureActive()) return;
       const target = event && event.target;
       if (!target || typeof target.closest !== 'function') return;
       let node = null;
@@ -1234,6 +1363,7 @@
     }
 
     function onPromptHistoryKeyDown(event) {
+      if (!ensureActive()) return false;
       const navKeys = ['Home', 'End', 'PageUp', 'PageDown'];
       if (!event || typeof event.key !== 'string') return false;
       const key = event.key;
@@ -1325,6 +1455,7 @@
     }
 
     function onPromptHistoryInput(event) {
+      if (!ensureActive()) return;
       if (runtime.promptInserting) return;
       const found = findComposerEditable(event && event.target);
       if (runtime.promptNav) {
@@ -1333,6 +1464,7 @@
     }
 
     function onPromptHistoryFocusOut(event) {
+      if (!ensureActive()) return;
       if (!runtime.promptNav) return;
       const related = event && event.relatedTarget;
       if (related && findComposerEditable(related)) return;
@@ -1340,12 +1472,14 @@
     }
 
     function onPromptHistoryClick(event) {
+      if (!ensureActive()) return;
       if (!runtime.promptNav) return;
       const found = findComposerEditable(event && event.target);
       if (found) exitPromptNavPreservingDraft(found.editable);
     }
 
     function onCompositionStart() {
+      if (!ensureActive()) return;
       if (runtime.promptNav) exitPromptNavPreservingDraft(runtime.promptNav.editable);
     }
 
@@ -1635,6 +1769,7 @@
     }
 
     function onListContinuationKeyDown(event) {
+      if (!ensureActive()) return false;
       if (!runtime.listContinuationEnabled || runtime.listContinuationDisabled) return false;
       if (!event || event.key !== 'Enter' || !event.shiftKey) return false;
       if (event.ctrlKey || event.metaKey || event.altKey) return false;
@@ -1675,17 +1810,21 @@
     }
 
     function bindWindowListeners() {
-      if (!win || typeof win.addEventListener !== 'function') return;
-      win.addEventListener('message', (event) => {
-        if (!event || event.source !== win) return;
-        const data = event.data;
-        if (!data || typeof data !== 'object') return;
-        if (data.type !== 'wake') return;
-        onPushWake();
-      });
-      win.addEventListener('click', onUserStopClick, true);
+      if (win && typeof win.addEventListener === 'function') {
+        addTrackedListener(win, 'message', (event) => {
+          if (!ensureActive()) return;
+          if (!event || event.source !== win) return;
+          const data = event.data;
+          if (!data || typeof data !== 'object') return;
+          if (data.type !== 'wake') return;
+          onPushWake();
+        });
+        addTrackedListener(win, 'click', onUserStopClick, true);
+        addTrackedListener(win, 'focus', () => clearVisualOnVisible());
+      }
       if (doc && typeof doc.addEventListener === 'function') {
-        doc.addEventListener('visibilitychange', () => {
+        addTrackedListener(doc, 'visibilitychange', () => {
+          if (!ensureActive()) return;
           const vis = visibilityState();
           send({ type: MSG.VISIBILITY, at: now(), visibility: vis, conversationId: currentConversationId(), focused: false });
           if (vis.visible) {
@@ -1693,22 +1832,22 @@
             send({ type: MSG.SIDEBAR_STATES_REQUEST, at: now() });
           }
         });
-        doc.addEventListener('focus', () => clearVisualOnVisible(), true);
-        doc.addEventListener('keydown', onPromptHistoryKeyDown, true);
-        doc.addEventListener('keydown', onListContinuationKeyDown, true);
-        doc.addEventListener('input', onPromptHistoryInput, true);
-        doc.addEventListener('click', onPromptHistoryClick, true);
-        doc.addEventListener('focusout', onPromptHistoryFocusOut, true);
-        doc.addEventListener('compositionstart', onCompositionStart, true);
+        addTrackedListener(doc, 'focus', () => clearVisualOnVisible(), true);
+        addTrackedListener(doc, 'keydown', onPromptHistoryKeyDown, true);
+        addTrackedListener(doc, 'keydown', onListContinuationKeyDown, true);
+        addTrackedListener(doc, 'input', onPromptHistoryInput, true);
+        addTrackedListener(doc, 'click', onPromptHistoryClick, true);
+        addTrackedListener(doc, 'focusout', onPromptHistoryFocusOut, true);
+        addTrackedListener(doc, 'compositionstart', onCompositionStart, true);
       }
-      win.addEventListener('focus', () => clearVisualOnVisible());
     }
 
     function onRuntimeMessage(message, sender, sendResponse) {
+      if (!ensureActive()) return false;
       if (!message || typeof message !== 'object') return false;
       if (message.type === MSG.PING) {
         const data = snapshot();
-        if (sendResponse) sendResponse({ ok: true, at: now(), snapshot: data });
+        if (sendResponse) sendResponse({ ok: true, at: now(), snapshot: data, generation: runtime.generation });
         return false;
       }
       if (message.type === MSG.PROBE_VISIBILITY) {
@@ -1739,28 +1878,32 @@
 
     function start() {
       if (isSharePath(doc.location && doc.location.pathname)) return;
+      claimGeneration();
       runtime.conversationId = currentConversationId();
       runtime.lastTextChangeAt = now();
       bindWindowListeners();
       setupObservers();
-      if (chromeApi && chromeApi.storage && chromeApi.storage.onChanged
-        && typeof chromeApi.storage.onChanged.addListener === 'function') {
-        try {
-          chromeApi.storage.onChanged.addListener((changes, areaName) => {
-            const key = Muse.constants.STORAGE_KEY.SETTINGS;
-            if (areaName === 'local' && changes && changes[key]) {
-              try {
-                const normalized = Muse.settings.normalize(changes[key].newValue);
-                setPromptHistoryEnabled(!!(normalized.global.promptHistory
-                  && normalized.global.promptHistory.enabled));
-                setListContinuationEnabled(!!(normalized.global.listContinuation
-                  && normalized.global.listContinuation.enabled));
-              } catch (err) { /* ignore */ }
-            }
-          });
-        } catch (err) { /* ignore */ }
+      if (typeof setInterval === 'function') {
+        const checkMs = (cfg.driving && cfg.driving.lifecycleCheckMs) || 15000;
+        runtime.lifecycleTimer = setInterval(() => { ensureActive(); }, checkMs);
+      }
+      if (chromeApi && chromeApi.storage && chromeApi.storage.onChanged) {
+        addTrackedChromeListener(chromeApi.storage.onChanged, (changes, areaName) => {
+          if (!ensureActive()) return;
+          const key = Muse.constants.STORAGE_KEY.SETTINGS;
+          if (areaName === 'local' && changes && changes[key]) {
+            try {
+              const normalized = Muse.settings.normalize(changes[key].newValue);
+              setPromptHistoryEnabled(!!(normalized.global.promptHistory
+                && normalized.global.promptHistory.enabled));
+              setListContinuationEnabled(!!(normalized.global.listContinuation
+                && normalized.global.listContinuation.enabled));
+            } catch (err) { /* ignore */ }
+          }
+        });
       }
       storageGet([Muse.constants.STORAGE_KEY.THREAD_NAMES, Muse.constants.STORAGE_KEY.SETTINGS]).then((values) => {
+        if (!ensureActive()) return;
         const map = values && values[Muse.constants.STORAGE_KEY.THREAD_NAMES];
         if (map && typeof map === 'object') runtime.learnedNames = Object.assign({}, map);
         try {
@@ -1777,7 +1920,7 @@
         ensurePolling(isActiveState(data));
       });
       if (chromeApi && chromeApi.runtime && chromeApi.runtime.onMessage) {
-        chromeApi.runtime.onMessage.addListener(onRuntimeMessage);
+        addTrackedChromeListener(chromeApi.runtime.onMessage, onRuntimeMessage);
       }
       send({ type: MSG.CONTENT_READY, at: now(), conversationId: runtime.conversationId });
     }
@@ -1805,11 +1948,10 @@
       setupObservers,
       isActiveState,
       runtime,
+      ensureActive,
+      retire,
       stop: () => {
-        stopPolling();
-        for (const key of Object.keys(runtime.observers)) {
-          if (runtime.observers[key]) runtime.observers[key].disconnect();
-        }
+        retire('stopped');
       }
     };
   }

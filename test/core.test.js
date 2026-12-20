@@ -1662,3 +1662,65 @@ test('a late tabs.sendMessage callback after timeout still reads runtime.lastErr
 
 /* Fix tests: orphan generation reinjection and diagnostics */
 
+
+test('diagnostics expose per-tab health, ping, reinjection, generation, auto-disable, composer, and last scan without body text', async () => {
+  const ctx = setup({});
+  ctx.tabSnapshots[1] = snapshot({
+    contentGeneration: 4,
+    composerDetected: true,
+    listContinuationAutoDisabled: true,
+    messages: {
+      count: 2,
+      ids: ['m0', 'm1'],
+      lastAssistantId: 'm1',
+      lastAssistantLength: 10,
+      lastAssistantHash: 'h1',
+      lastRole: 'assistant',
+      textStableMs: 3000
+    }
+  });
+  await ctx.scan();
+  const diagnostics = ctx.core.buildDiagnostics();
+  assert.equal(typeof diagnostics.lastScanAt, 'number');
+  assert.ok(Array.isArray(diagnostics.tabs));
+  const entry = diagnostics.tabs.find((item) => item.tabId === 1);
+  assert.ok(entry, 'tab entry exists');
+  assert.equal(entry.healthCode, 'ok');
+  assert.equal(entry.lastPing.ok, true);
+  assert.equal(entry.lastPing.code, 'ok');
+  assert.equal(entry.reinjectCount, 0);
+  assert.equal(entry.contentGeneration, 4);
+  assert.equal(entry.orphanDetected, false);
+  assert.equal(entry.composerDetected, true);
+  assert.equal(entry.listContinuationAutoDisabled, true);
+  assert.equal(JSON.stringify(diagnostics).includes('m0'), false);
+  assert.equal(JSON.stringify(diagnostics).includes(CONV), false);
+});
+
+test('detects a stale generation response and reinjects the content script', async () => {
+  let pingCount = 0;
+  const ctx = setup({
+    config: { driving: { reinjectSettleMs: 0 } },
+    tabMessage: (tabId, message) => {
+      if (message.type === 'ping') {
+        pingCount += 1;
+        // First scan: generation 2. Second scan: stale generation 1.
+        // After reinjection: fresh generation 3.
+        if (pingCount === 1) return { ok: true, snapshot: snapshot({ contentGeneration: 2 }), generation: 2 };
+        if (pingCount === 2) return { ok: true, snapshot: snapshot({ contentGeneration: 1 }), generation: 1 };
+        return { ok: true, snapshot: snapshot({ contentGeneration: 3 }), generation: 3 };
+      }
+      if (message.type === 'probe-visibility') return { ok: true, visibility: { visible: false, hasFocus: false } };
+      return { ok: true };
+    }
+  });
+  await ctx.scan();
+  assert.equal(ctx.core.memory.tabContentGeneration[1], 2);
+  await ctx.scan();
+  const injections = ctx.fake.created.injected.filter((entry) => Array.isArray(entry.files));
+  assert.equal(injections.length, 1, 'stale generation triggers reinjection');
+  assert.equal(ctx.core.memory.tabOrphan[1].reason, 'stale-generation');
+  assert.equal(ctx.core.memory.tabContentGeneration[1], 3);
+  assert.equal(ctx.fake.tabs[0].discarded, undefined);
+});
+

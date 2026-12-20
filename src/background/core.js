@@ -44,7 +44,13 @@
       tabMissingSince: {},
       tabFailures: {},
       reinjectAt: {},
+      reinjectCount: {},
       reinjectError: null,
+      lastScanAt: null,
+      tabLastPing: {},
+      tabContentGeneration: {},
+      tabOrphan: {},
+      tabDiscarded: {},
       notificationErrors: [],
       snapshotErrors: [],
       tabVisual: {},
@@ -1039,6 +1045,12 @@
       memory.tabSnapshots[tabId] = snap;
       memory.tabSnapshotAt[tabId] = now();
       memory.tabFailures[tabId] = 0;
+      if (typeof snap.contentGeneration === 'number') {
+        const known = memory.tabContentGeneration[tabId];
+        if (typeof known !== 'number' || snap.contentGeneration >= known) {
+          memory.tabContentGeneration[tabId] = snap.contentGeneration;
+        }
+      }
 
       const conversationId = snap.conversationId || ('tab:' + tabId);
       const viewed = !!(snap.visibility && snap.visibility.visible && snap.visibility.hasFocus);
@@ -1682,6 +1694,7 @@
       const tab = await tabGet(tabId);
       if (!tab || !isMuseUrl(tab.url)) return false;
       memory.reinjectAt[tabId] = now();
+      memory.reinjectCount[tabId] = (memory.reinjectCount[tabId] || 0) + 1;
       try {
         await chromeApi.scripting.executeScript({ target: { tabId }, files });
         return true;
@@ -1752,24 +1765,33 @@
 
       const collected = [];
       const pingTimeoutMs = (cfg.driving && cfg.driving.pingTimeoutMs) || 2000;
+      const settleMs = cfg.driving.reinjectSettleMs || 400;
+      memory.lastScanAt = now();
       for (const tab of tabs) {
         // D-2: discarded tabs are not reloaded; skip them and surface the state.
         if (tab.discarded) {
           setHealth(tab.id, HEALTH_CODE.TAB_GONE, 'discarded');
+          memory.tabDiscarded[tab.id] = true;
+          memory.tabLastPing[tab.id] = { at: now(), ok: false, code: 'tab-discarded' };
           continue;
         }
+        delete memory.tabDiscarded[tab.id];
         let response = await tabSend(tab.id, { type: MSG.PING }, pingTimeoutMs);
+        let justReinjected = false;
+        const generationBefore = memory.tabContentGeneration[tab.id];
         if (!response || !response.snapshot) {
           const failures = (memory.tabFailures[tab.id] || 0) + 1;
           memory.tabFailures[tab.id] = failures;
           if (failures >= (cfg.driving.reinjectAfterFailures || 1) && canReinject(tab.id)) {
             const injected = await reinjectContentScript(tab.id);
             if (injected) {
-              await new Promise((resolve) => setTimeout(resolve, cfg.driving.reinjectSettleMs || 400));
+              justReinjected = true;
+              await new Promise((resolve) => setTimeout(resolve, settleMs));
               response = await tabSend(tab.id, { type: MSG.PING }, pingTimeoutMs);
             }
           }
           if (!response || !response.snapshot) {
+            memory.tabLastPing[tab.id] = { at: now(), ok: false, code: 'no-response' };
             if (failures >= cfg.health.tabGoneAfterFailures) {
               setHealth(tab.id, HEALTH_CODE.TAB_GONE);
             }
@@ -1778,12 +1800,46 @@
           memory.tabFailures[tab.id] = 0;
         }
         memory.tabFailures[tab.id] = 0;
-        if (response.snapshot.deadShell) {
+        let snap = response.snapshot;
+        const readGen = (value) => {
+          const fromSnap = value && value.snapshot && typeof value.snapshot.contentGeneration === 'number'
+            ? value.snapshot.contentGeneration : null;
+          if (fromSnap !== null) return fromSnap;
+          return value && typeof value.generation === 'number' ? value.generation : null;
+        };
+        let generation = readGen(response);
+        let orphanReason = null;
+        if (justReinjected) {
+          if (generation === null) orphanReason = 'missing-generation';
+          else if (typeof generationBefore === 'number' && generation <= generationBefore) orphanReason = 'stale-generation';
+        } else if (generation !== null && typeof generationBefore === 'number' && generation < generationBefore) {
+          orphanReason = 'stale-generation';
+        }
+        if (orphanReason) {
+          memory.tabOrphan[tab.id] = { at: now(), reason: orphanReason, generation };
+          if (canReinject(tab.id)) {
+            const injected = await reinjectContentScript(tab.id);
+            if (injected) {
+              await new Promise((resolve) => setTimeout(resolve, settleMs));
+              const retry = await tabSend(tab.id, { type: MSG.PING }, pingTimeoutMs);
+              if (retry && retry.snapshot) {
+                response = retry;
+                snap = retry.snapshot;
+                generation = readGen(retry);
+                if (generation !== null) memory.tabContentGeneration[tab.id] = generation;
+              }
+            }
+          }
+        } else if (generation !== null) {
+          memory.tabContentGeneration[tab.id] = generation;
+        }
+        memory.tabLastPing[tab.id] = { at: now(), ok: true, code: 'ok', generation };
+        if (snap.deadShell) {
           setHealth(tab.id, HEALTH_CODE.DEAD_SHELL);
         } else {
           respondedIds[tab.id] = true;
         }
-        collected.push({ tabId: tab.id, snapshot: response.snapshot });
+        collected.push({ tabId: tab.id, snapshot: snap });
       }
 
       const leader = await chooseLeaderTab(respondedIds);
@@ -2044,6 +2100,39 @@
           at: Object.keys(memory.reinjectAt).map((tabId) => ({ tabId: Number(tabId), at: memory.reinjectAt[tabId] })),
           lastErrorLength: memory.reinjectError
         },
+        lastScanAt: memory.lastScanAt,
+        tabs: (() => {
+          const ids = {};
+          for (const key of Object.keys(memory.healthByTab)) ids[key] = true;
+          for (const key of Object.keys(memory.tabSnapshots)) ids[key] = true;
+          for (const key of Object.keys(memory.tabLastPing)) ids[key] = true;
+          for (const key of Object.keys(memory.tabOrphan)) ids[key] = true;
+          for (const key of Object.keys(memory.tabContentGeneration)) ids[key] = true;
+          return Object.keys(ids).map((tabId) => {
+            const snap = memory.tabSnapshots[tabId] || null;
+            const healthEntry = memory.healthByTab[tabId] || null;
+            const ping = memory.tabLastPing[tabId] || null;
+            const orphan = memory.tabOrphan[tabId] || null;
+            return {
+              tabId: Number(tabId),
+              healthCode: healthForTab(tabId),
+              healthDetail: healthEntry ? (healthEntry.detail || null) : null,
+              discarded: !!memory.tabDiscarded[tabId],
+              lastPing: ping ? { at: ping.at, ok: !!ping.ok, code: ping.code || null } : null,
+              reinjectCount: memory.reinjectCount[tabId] || 0,
+              lastReinjectAt: memory.reinjectAt[tabId] || null,
+              contentGeneration: typeof memory.tabContentGeneration[tabId] === 'number'
+                ? memory.tabContentGeneration[tabId] : null,
+              orphanDetected: !!orphan,
+              orphanAt: orphan ? orphan.at : null,
+              orphanReason: orphan ? orphan.reason : null,
+              composerDetected: snap
+                ? (typeof snap.composerDetected === 'boolean' ? snap.composerDetected : !!snap.hasComposer)
+                : null,
+              listContinuationAutoDisabled: snap ? snap.listContinuationAutoDisabled === true : false
+            };
+          });
+        })(),
         counts: {
           seenEvents: Object.keys(memory.journal.seen).length,
           notifications: Object.keys(memory.notificationMap).length,
@@ -2094,15 +2183,22 @@
           remainingMs: Muse.settings.muteRemainingMs(memory.settings, now()),
           active: Muse.settings.isMuted(memory.settings, now())
         },
-        tabs: tabs.map((tab) => ({
-          tabId: tab.id,
-          active: !!tab.active,
-          health: healthForTab(tab.id),
-          route: memory.rpcState[tab.id] ? memory.rpcState[tab.id].route : ROUTE.NONE,
-          rpcCode: memory.rpcState[tab.id] ? (memory.rpcState[tab.id].code || null) : null,
-          conversationId: memory.tabSnapshots[tab.id] ? memory.tabSnapshots[tab.id].conversationId : null,
-          lastSnapshotAt: memory.tabSnapshotAt[tab.id] || null
-        })),
+        tabs: tabs.map((tab) => {
+          const healthEntry = memory.healthByTab[tab.id];
+          const discarded = tab.discarded === true || !!memory.tabDiscarded[tab.id]
+            || !!(healthEntry && healthEntry.detail === 'discarded');
+          return {
+            tabId: tab.id,
+            active: !!tab.active,
+            health: healthForTab(tab.id),
+            healthDetail: healthEntry ? (healthEntry.detail || null) : null,
+            discarded,
+            route: memory.rpcState[tab.id] ? memory.rpcState[tab.id].route : ROUTE.NONE,
+            rpcCode: memory.rpcState[tab.id] ? (memory.rpcState[tab.id].code || null) : null,
+            conversationId: memory.tabSnapshots[tab.id] ? memory.tabSnapshots[tab.id].conversationId : null,
+            lastSnapshotAt: memory.tabSnapshotAt[tab.id] || null
+          };
+        }),
         sessions,
         playback: memory.playbackLog.slice(0, 10),
         suppressed: buildSuppressionReport(),
@@ -2110,6 +2206,7 @@
         healthSummary: Object.keys(memory.healthByTab).map((tabId) => ({
           tabId: Number(tabId),
           code: memory.healthByTab[tabId].code,
+          detail: memory.healthByTab[tabId].detail || null,
           since: memory.healthByTab[tabId].since
         })),
         diagnostics: buildDiagnostics(),
@@ -2351,6 +2448,10 @@
       delete memory.tabFailures[tabId];
       delete memory.tabMissingSince[tabId];
       delete memory.reinjectAt[tabId];
+      delete memory.tabLastPing[tabId];
+      delete memory.tabContentGeneration[tabId];
+      delete memory.tabOrphan[tabId];
+      delete memory.tabDiscarded[tabId];
       await persistRotating();
     }
 
@@ -2366,6 +2467,11 @@
       delete memory.tabPillBusy[tabId];
       delete memory.tabFailures[tabId];
       delete memory.reinjectAt[tabId];
+      delete memory.reinjectCount[tabId];
+      delete memory.tabLastPing[tabId];
+      delete memory.tabContentGeneration[tabId];
+      delete memory.tabOrphan[tabId];
+      delete memory.tabDiscarded[tabId];
       memory.autoDiscardableTabs.delete(tabId);
       for (const conversationId of Object.keys(memory.attribution)) {
         if (memory.attribution[conversationId].tabId === tabId) delete memory.attribution[conversationId];

@@ -502,7 +502,13 @@ function createFakeChrome(options) {
     local: wrapStorage(createStorageArea(opts.local), 'local'),
     session: wrapStorage(createStorageArea(opts.session), 'session')
   };
-  storage.onChanged = { addListener: (fn) => storageListeners.push(fn) };
+  storage.onChanged = {
+    addListener: (fn) => storageListeners.push(fn),
+    removeListener: (fn) => {
+      const idx = storageListeners.indexOf(fn);
+      if (idx >= 0) storageListeners.splice(idx, 1);
+    }
+  };
   storage._emit = emitStorageChange;
   const scriptQueue = (opts.scriptResults || []).slice();
 
@@ -528,7 +534,13 @@ function createFakeChrome(options) {
         }
         return undefined;
       },
-      onMessage: { addListener: (fn) => listeners.message.push(fn) },
+      onMessage: {
+        addListener: (fn) => listeners.message.push(fn),
+        removeListener: (fn) => {
+          const idx = listeners.message.indexOf(fn);
+          if (idx >= 0) listeners.message.splice(idx, 1);
+        }
+      },
       onInstalled: { addListener: (fn) => listeners.installed.push(fn) },
       onStartup: { addListener: (fn) => listeners.startup.push(fn) },
       onConnect: { addListener: () => {} }

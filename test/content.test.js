@@ -1988,3 +1988,69 @@ test('re-entry with a stash restores on Esc, including when the current input eq
     assert.equal(esc.defaultPrevented, true);
   }
 });
+
+/* Fix tests: generation ownership and invalidation */
+
+test('a newer content script generation retires the old handlers and prevents double insertion', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+
+  ctx.runtime.start();
+  const firstGeneration = ctx.runtime.runtime.generation;
+  assert.equal(firstGeneration, 1);
+  assert.equal(doc.documentElement.getAttribute('data-muse-ext-generation'), '1');
+
+  const second = ctx.Muse.content.createRuntime({
+    document: doc,
+    window: ctx.fakeWindow,
+    chrome: ctx.chrome,
+    now: () => ctx.clock.value,
+    config: ctx.Muse.config
+  });
+  second.setListContinuationEnabled(true);
+  second.start();
+  assert.equal(second.runtime.generation, 2);
+  assert.equal(doc.documentElement.getAttribute('data-muse-ext-generation'), '2');
+
+  const firstEvent = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(firstEvent), false, 'the old generation no longer handles keys');
+  assert.equal(firstEvent.defaultPrevented, false);
+  assert.equal(area.value, '- item');
+  assert.equal(ctx.runtime.runtime.retired, true);
+  assert.equal(ctx.runtime.runtime.retireReason, 'stale-generation');
+
+  const secondEvent = shiftEnter(area);
+  assert.equal(second.onListContinuationKeyDown(secondEvent), true);
+  assert.equal(area.value, '- item\n- ', 'only the newest generation inserts once');
+  assert.equal(secondEvent.defaultPrevented, true);
+  second.stop();
+});
+
+test('a content script with an invalidated extension context retires without touching drafts', () => {
+  const doc = buildMuseDom({
+    messages: [{ id: 'u1', role: 'user', text: 'alpha' }]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.setListContinuationEnabled(true);
+  ctx.runtime.snapshot();
+  const editable = addEditable(doc, 'original draft');
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', editable)), true);
+  editable.textContent = 'edited';
+  ctx.runtime.onPromptHistoryInput({ target: editable });
+  assert.equal(ctx.runtime.runtime.promptDraftStash, 'original draft');
+
+  ctx.chrome.runtime.id = '';
+  const before = editable.textContent;
+  assert.equal(ctx.runtime.ensureActive(), false);
+  assert.equal(ctx.runtime.runtime.retired, true);
+  assert.equal(ctx.runtime.runtime.retireReason, 'invalidated');
+  assert.equal(editable.textContent, before, 'retiring does not modify the editor');
+  assert.equal(ctx.runtime.runtime.promptDraftStash, 'original draft', 'retiring keeps the preserved draft');
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('Escape', editable)), false, 'retired handlers do nothing');
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(editable)), false);
+});
+
