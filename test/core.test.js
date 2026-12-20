@@ -2130,7 +2130,7 @@ test('diagnostics retain list continuation failure and display line materials wi
     displayLineCheck: {
       at: 124, elementType: 'textarea', cursorTop: 30, firstTop: 10, lineHeight: 20, diff: 20,
       result: 'not-first-line', reason: null, rectSource: 'mirror-span', rectIndex: 0,
-      cursorRectHeight: 20, body: 'secret draft body'
+      cursorRectHeight: 20, coordinateSpace: 'viewport', body: 'secret draft body'
     }
   });
   await ctx.scan();
@@ -2143,7 +2143,7 @@ test('diagnostics retain list continuation failure and display line materials wi
   assert.deepEqual(plain(entry.displayLineCheck), {
     at: 124, elementType: 'textarea', cursorTop: 30, firstTop: 10, lineHeight: 20, diff: 20,
     result: 'not-first-line', reason: null, rectSource: 'mirror-span', rectIndex: 0,
-    cursorRectHeight: 20
+    cursorRectHeight: 20, coordinateSpace: 'viewport'
   });
   const json = JSON.stringify(diagnostics);
   assert.equal(json.includes('secret draft body'), false);

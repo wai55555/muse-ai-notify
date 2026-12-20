@@ -56,6 +56,9 @@
       listContinuationEnabled: false,
       listContinuationDisabled: false,
       listContinuationFailure: null,
+      listUserSeq: 0,
+      listContinueSeq: 0,
+      listSeenUserKeys: null,
       displayLineDiagnostic: null,
       promptNav: null,
       promptDraftStash: null,
@@ -546,6 +549,7 @@
         resetPromptHistory(conversationId);
       }
       const messages = messagesSnapshot();
+      syncListUserMessageBaseline(messages.items);
       syncPromptHistory(messages.items);
       if (runtime.promptNav) {
         const composerRoot = dom.queryOne(doc, sel.composerRoot) || dom.queryOne(doc, sel.composerChrome);
@@ -1266,6 +1270,45 @@
       return false;
     }
 
+    function isNodeConnected(el) {
+      if (!el) return false;
+      try {
+        if (doc && typeof doc.contains === 'function') return doc.contains(el);
+      } catch (err) { /* fall through */ }
+      let current = el;
+      let depth = 0;
+      while (current && depth < 200) {
+        if (current === doc || (doc && current === doc.documentElement)) return true;
+        current = current.parentElement || null;
+        depth += 1;
+      }
+      return false;
+    }
+
+    function noteUserOperation() {
+      runtime.listUserSeq += 1;
+    }
+
+    function syncListUserMessageBaseline(items) {
+      const keys = [];
+      if (Array.isArray(items)) {
+        for (const item of items) {
+          if (!item || item.role !== 'user') continue;
+          keys.push(String(item.id || '') + '|' + String(item.text || ''));
+        }
+      }
+      const previous = runtime.listSeenUserKeys;
+      let appended = false;
+      if (Array.isArray(previous) && keys.length > previous.length) {
+        appended = true;
+        for (let i = 0; i < previous.length; i += 1) {
+          if (keys[i] !== previous[i]) { appended = false; break; }
+        }
+      }
+      runtime.listSeenUserKeys = keys;
+      if (appended) noteUserOperation();
+    }
+
     function composerRootOf(el) {
       let current = el;
       while (current && current.nodeType === 1) {
@@ -1583,7 +1626,9 @@
         if (!style) return { top: null, source: 'box-fallback', reason: 'no-style' };
         const paddingTop = parseFloat(style.paddingTop);
         if (!isFinite(paddingTop)) return { top: null, source: 'box-fallback', reason: 'bad-padding' };
-        return { top: box.top + paddingTop, source: 'box-padding', height: null, index: null };
+        const borderTop = parseFloat(style.borderTopWidth);
+        const border = isFinite(borderTop) ? borderTop : 0;
+        return { top: box.top + paddingTop + border, source: 'box-padding', height: null, index: null };
       } catch (err) {
         return { top: null, source: 'box-fallback', reason: 'box-error' };
       }
@@ -1605,7 +1650,8 @@
         reason: entry && entry.reason ? entry.reason : null,
         rectSource: entry && entry.rectSource ? entry.rectSource : null,
         rectIndex: typeof (entry && entry.rectIndex) === 'number' ? entry.rectIndex : null,
-        cursorRectHeight: finiteOrNull(entry && entry.cursorRectHeight)
+        cursorRectHeight: finiteOrNull(entry && entry.cursorRectHeight),
+        coordinateSpace: entry && entry.coordinateSpace ? entry.coordinateSpace : null
       };
       runtime.displayLineDiagnostic = clean;
       return clean;
@@ -1623,7 +1669,8 @@
         rectIndex: caret.info ? caret.info.index : null,
         cursorRectHeight: caret.info ? caret.info.height : null,
         firstTop: first.top,
-        lineHeight
+        lineHeight,
+        coordinateSpace: 'viewport'
       };
       if (!style) {
         return {
@@ -1674,19 +1721,6 @@
           }))
         };
       }
-      try {
-        if (typeof el.getBoundingClientRect === 'function') {
-          const box = el.getBoundingClientRect();
-          if (box && typeof box.height === 'number' && isFinite(box.height) && box.height > 0 && diff > box.height) {
-            return {
-              first: false,
-              diag: recordDisplayLineCheck(Object.assign({}, diagBase, {
-                diff, result: 'unknown', reason: 'diff-too-large'
-              }))
-            };
-          }
-        }
-      } catch (err) { /* ignore */ }
       const isFirst = diff < lineHeight * 0.5;
       return {
         first: isFirst,
@@ -1698,7 +1732,7 @@
       };
     }
 
-    function copyMirrorStyle(mirror, style) {
+    function copyMirrorStyle(mirror, style, el) {
       if (!mirror || !mirror.style || !style) return false;
       const target = mirror.style;
       const props = ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontVariant', 'lineHeight',
@@ -1710,6 +1744,15 @@
         try {
           if (style[prop] !== undefined && style[prop] !== null && style[prop] !== '') target[prop] = style[prop];
         } catch (err) { /* ignore */ }
+      }
+      const clientWidth = el && typeof el.clientWidth === 'number'
+        && isFinite(el.clientWidth) && el.clientWidth > 0 ? el.clientWidth : null;
+      if (clientWidth !== null) {
+        const padLeft = parseFloat(style.paddingLeft) || 0;
+        const padRight = parseFloat(style.paddingRight) || 0;
+        const contentWidth = Math.max(0, clientWidth - padLeft - padRight);
+        target.boxSizing = 'content-box';
+        target.width = contentWidth + 'px';
       }
       target.position = 'absolute';
       target.visibility = 'hidden';
@@ -1745,7 +1788,7 @@
       let marker = null;
       try {
         mirror = doc.createElement('div');
-        if (!mirror || !copyMirrorStyle(mirror, style)) {
+        if (!mirror || !copyMirrorStyle(mirror, style, el)) {
           return {
             first: false,
             diag: recordDisplayLineCheck({ elementType: 'textarea', lineHeight, result: 'unknown', reason: 'no-mirror-style' })
@@ -1774,20 +1817,27 @@
         let mirrorRect = null;
         if (typeof mirror.getBoundingClientRect === 'function') mirrorRect = mirror.getBoundingClientRect();
         let firstTop = null;
-        if (mirrorRect && typeof mirrorRect.top === 'number' && isFinite(mirrorRect.top)) {
-          const padTop = parseFloat(style.paddingTop);
-          firstTop = mirrorRect.top + (isFinite(padTop) ? padTop : 0);
+        const mirrorOrigin = mirrorRect && typeof mirrorRect.top === 'number' && isFinite(mirrorRect.top)
+          ? mirrorRect.top : null;
+        const padTop = parseFloat(style.paddingTop) || 0;
+        const borderTop = parseFloat(style.borderTopWidth);
+        const borderTopValue = isFinite(borderTop) ? borderTop : 0;
+        if (mirrorOrigin !== null) {
+          firstTop = mirrorOrigin + padTop + borderTopValue;
         }
         if (cursorTop === null && mirrorRect && typeof mirrorRect.height === 'number'
           && isFinite(mirrorRect.height) && mirrorRect.height > 0 && lineHeight !== null) {
-          const padTop = parseFloat(style.paddingTop) || 0;
           const padBottom = parseFloat(style.paddingBottom) || 0;
-          const contentHeight = Math.max(0, mirrorRect.height - padTop - padBottom);
+          const contentHeight = Math.max(0, mirrorRect.height - padTop - padBottom - borderTopValue * 2);
           const lines = Math.max(1, Math.round(contentHeight / lineHeight));
-          if (firstTop === null) firstTop = mirrorRect.top + padTop;
+          if (firstTop === null) firstTop = mirrorRect.top + padTop + borderTopValue;
           cursorTop = firstTop + (lines - 1) * lineHeight;
           cursorHeight = lineHeight;
           rectSource = 'mirror-height';
+        }
+        if (mirrorOrigin !== null) {
+          if (cursorTop !== null) cursorTop -= mirrorOrigin;
+          if (firstTop !== null) firstTop -= mirrorOrigin;
         }
         const diagBase = {
           elementType: 'textarea',
@@ -1795,7 +1845,8 @@
           firstTop,
           lineHeight,
           rectSource,
-          cursorRectHeight: cursorHeight
+          cursorRectHeight: cursorHeight,
+          coordinateSpace: 'mirror-relative'
         };
         if (cursorTop === null) {
           return {
@@ -1838,19 +1889,6 @@
             }))
           };
         }
-        try {
-          if (typeof el.getBoundingClientRect === 'function') {
-            const box = el.getBoundingClientRect();
-            if (box && typeof box.height === 'number' && isFinite(box.height) && box.height > 0 && diff > box.height) {
-              return {
-                first: false,
-                diag: recordDisplayLineCheck(Object.assign({}, diagBase, {
-                  diff, result: 'unknown', reason: 'diff-too-large'
-                }))
-              };
-            }
-          }
-        } catch (err) { /* ignore */ }
         const isFirst = diff < lineHeight * 0.5;
         return {
           first: isFirst,
@@ -1888,6 +1926,16 @@
       }
       if (tag === 'TEXTAREA') {
         const start = typeof el.selectionStart === 'number' ? el.selectionStart : text.length;
+        if (text.slice(0, start).indexOf('\n') !== -1) {
+          const style = computedStyleOf(el);
+          recordDisplayLineCheck({
+            elementType: 'textarea',
+            lineHeight: lineHeightOf(el, style),
+            result: 'not-first-line',
+            reason: 'prefix-newline'
+          });
+          return false;
+        }
         return evaluateTextareaDisplayLine(el, text, start).first;
       }
       if (tag === 'INPUT') {
@@ -1912,6 +1960,7 @@
 
     function onPromptHistoryKeyDown(event) {
       if (!ensureActive()) return false;
+      noteUserOperation();
       const navKeys = ['Home', 'End', 'PageUp', 'PageDown'];
       if (!event || typeof event.key !== 'string') return false;
       const key = event.key;
@@ -2015,6 +2064,10 @@
 
     function onPromptHistoryInput(event) {
       if (!ensureActive()) return;
+      if (event && typeof event.inputType === 'string'
+        && /^(delete|historyUndo|historyRedo)/i.test(event.inputType)) {
+        noteUserOperation();
+      }
       if (runtime.promptInserting) return;
       const found = findComposerEditable(event && event.target);
       if (runtime.promptNav) {
@@ -2047,6 +2100,7 @@
 
     function onCompositionStart() {
       if (!ensureActive()) return;
+      noteUserOperation();
       if (runtime.promptNav) exitPromptNavPreservingDraft(runtime.promptNav.editable);
       else if (runtime.promptInheritedNav) cancelInheritedNav();
     }
@@ -2058,7 +2112,10 @@
       const next = enabled === true;
       const was = runtime.listContinuationEnabled === true;
       runtime.listContinuationEnabled = next;
-      if (next && !was) runtime.listContinuationDisabled = false;
+      if (next && !was) {
+        runtime.listContinuationDisabled = false;
+        runtime.listContinuationFailure = null;
+      }
     }
 
     function textAfterCaret(el, range) {
@@ -2403,10 +2460,13 @@
         if (!evt) return false;
         try { if (evt.inputType === undefined) evt.inputType = 'insertText'; } catch (err) { /* ignore */ }
         try { if (evt.data === undefined) evt.data = text; } catch (err) { /* ignore */ }
-        if (typeof el.dispatchEvent === 'function') el.dispatchEvent(evt);
-        return true;
+        if (typeof el.dispatchEvent === 'function') {
+          el.dispatchEvent(evt);
+          return { dispatched: true, prevented: !!(evt && evt.defaultPrevented) };
+        }
+        return { dispatched: false, prevented: false };
       } catch (err) {
-        return false;
+        return { dispatched: false, prevented: false };
       }
     }
 
@@ -2418,11 +2478,26 @@
 
     function verifyContinueAsync(state) {
       if (!ensureActive()) return;
+      if (state.conversationId !== currentConversationId()) return;
+      if (runtime.listUserSeq !== state.userSeq) return;
+      if (!state.editable || !isNodeConnected(state.editable)) return;
+      if (!findComposerEditable(state.editable)) return;
       const actual = readEditableText(state.editable);
       const actualNorm = normalizeForComparison(actual);
       const expectedNorm = normalizeForComparison(state.expectedFinal);
       if (actualNorm === expectedNorm) return;
       if (expectedNorm && actualNorm.indexOf(expectedNorm) === 0) return;
+      if (state.pendingBeforeInput) {
+        const restored = restoreListDraft(state.editable, state.draftText, state.originalCaret);
+        failListContinuation({
+          path: 'continue',
+          stage: 'async',
+          method: state.method,
+          readback: actual,
+          restored
+        });
+        return;
+      }
       const withNewlineNorm = normalizeForComparison(state.expectedWithNewline);
       const draftNorm = normalizeForComparison(state.draftText);
       const looksCorrupt = actualNorm.length === 0
@@ -2443,12 +2518,18 @@
     function runContinueAfterNewline(state) {
       if (!ensureActive()) return;
       if (!runtime.listContinuationEnabled) return;
+      if (state.conversationId !== currentConversationId()) return;
+      if (runtime.listUserSeq !== state.userSeq) return;
+      if (!state.editable || !isNodeConnected(state.editable)) return;
       const editable = state.editable;
       const current = readEditableText(editable);
       const currentNorm = normalizeForComparison(current);
       const withNewlineNorm = normalizeForComparison(state.expectedWithNewline);
       const expectedNorm = normalizeForComparison(state.expectedFinal);
       if (currentNorm === expectedNorm) {
+        state.method = 'exec-insert-text';
+        state.pendingBeforeInput = false;
+        runtime.listContinuationFailure = null;
         scheduleAsyncListVerify(state);
         return;
       }
@@ -2457,11 +2538,15 @@
       placeCaretAtOffset(editable, state.expectedCaret);
       let method = 'exec-insert-text';
       let readbackEmptySeen = false;
+      let corruptionSeen = false;
+      let corruptionEmpty = false;
       execInsertAtCaret(editable, state.markerText);
       let actual = readEditableText(editable);
       if (normalizeEditableText(actual).length === 0) readbackEmptySeen = true;
       if (normalizeForComparison(actual) !== expectedNorm) {
         if (normalizeForComparison(actual) !== withNewlineNorm) {
+          corruptionSeen = true;
+          corruptionEmpty = readbackEmptySeen;
           let rebased = false;
           try { rebased = setEditableText(editable, state.expectedWithNewline); } catch (err) { rebased = false; }
           if (rebased) placeCaretAtOffset(editable, state.expectedCaret);
@@ -2481,29 +2566,59 @@
         }
         method = 'beforeinput-insert-text';
         placeCaretAtOffset(editable, state.expectedCaret);
-        dispatchBeforeInputInsert(editable, state.markerText);
+        const dispatch = dispatchBeforeInputInsert(editable, state.markerText);
         actual = readEditableText(editable);
         if (normalizeEditableText(actual).length === 0) readbackEmptySeen = true;
+        if (normalizeForComparison(actual) !== expectedNorm) {
+          if (dispatch.prevented) {
+            state.method = method;
+            state.pendingBeforeInput = true;
+            if (corruptionSeen) {
+              failListContinuation({
+                path: 'continue',
+                stage: 'sync',
+                method,
+                readback: actual,
+                readbackEmpty: corruptionEmpty || normalizeEditableText(actual).length === 0,
+                restored: false
+              });
+            }
+            scheduleAsyncListVerify(state);
+            return;
+          }
+          const restored = restoreListDraft(editable, state.draftText, state.originalCaret);
+          failListContinuation({
+            path: 'continue',
+            stage: 'sync',
+            method,
+            readback: actual,
+            readbackEmpty: readbackEmptySeen || normalizeEditableText(actual).length === 0,
+            restored
+          });
+          return;
+        }
       }
-      if (normalizeForComparison(actual) !== expectedNorm) {
-        const restored = restoreListDraft(editable, state.draftText, state.originalCaret);
+      placeCaretAtOffset(editable, state.finalCaret);
+      state.method = method;
+      state.pendingBeforeInput = false;
+      if (corruptionSeen) {
         failListContinuation({
           path: 'continue',
           stage: 'sync',
           method,
-          readback: actual,
-          readbackEmpty: readbackEmptySeen || normalizeEditableText(actual).length === 0,
-          restored
+          readback: corruptionEmpty ? '' : 'corrupted',
+          readbackEmpty: corruptionEmpty,
+          restored: false
         });
-        return;
+      } else {
+        runtime.listContinuationFailure = null;
       }
-      placeCaretAtOffset(editable, state.finalCaret);
-      state.method = method;
       scheduleAsyncListVerify(state);
     }
 
     function onListContinuationKeyDown(event) {
       if (!ensureActive()) return false;
+      noteUserOperation();
       if (!runtime.listContinuationEnabled || runtime.listContinuationDisabled) return false;
       if (!event || event.key !== 'Enter' || !event.shiftKey) return false;
       if (event.ctrlKey || event.metaKey || event.altKey) return false;
@@ -2520,6 +2635,12 @@
       if (!plan) return false;
       const draftText = readEditableText(editable);
       if (plan.type === 'continue') {
+        if (!Array.isArray(runtime.listSeenUserKeys)) {
+          try {
+            const currentItems = dom.collectMessages(doc, sel).items || [];
+            syncListUserMessageBaseline(currentItems);
+          } catch (err) { /* ignore */ }
+        }
         const markerText = plan.insert.charAt(0) === '\n' ? plan.insert.slice(1) : plan.insert;
         const expectedWithNewline = info.text.slice(0, info.caret) + '\n' + info.text.slice(info.caret);
         const expectedFinal = info.text.slice(0, info.caret) + '\n' + markerText + info.text.slice(info.caret);
@@ -2533,7 +2654,10 @@
           originalCaret: info.caret,
           expectedCaret: info.caret + 1,
           finalCaret: info.caret + 1 + markerText.length,
-          method: null
+          method: null,
+          pendingBeforeInput: false,
+          conversationId: currentConversationId(),
+          userSeq: runtime.listUserSeq
         };
         const listCfg = (cfg && cfg.listContinuation) || {};
         const markerDelay = typeof listCfg.markerDelayMs === 'number' ? listCfg.markerDelayMs : 0;
@@ -2572,6 +2696,7 @@
         });
         return false;
       }
+      runtime.listContinuationFailure = null;
       preventPromptEvent(event);
       return true;
     }
@@ -2600,6 +2725,11 @@
           }
         });
         addTrackedListener(doc, 'focus', () => clearVisualOnVisible(), true);
+        addTrackedListener(doc, 'keydown', (event) => {
+          if (!ensureActive()) return;
+          if (!event || typeof event.key !== 'string') return;
+          if (findComposerEditable(event.target)) noteUserOperation();
+        }, true);
         addTrackedListener(doc, 'keydown', onPromptHistoryKeyDown, true);
         addTrackedListener(doc, 'keydown', onListContinuationKeyDown, true);
         addTrackedListener(doc, 'input', onPromptHistoryInput, true);

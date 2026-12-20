@@ -1100,7 +1100,8 @@
         rectSource: typeof raw.rectSource === 'string' && /^[a-z][a-z0-9-]*$/.test(raw.rectSource)
           ? raw.rectSource : null,
         rectIndex: typeof raw.rectIndex === 'number' && isFinite(raw.rectIndex) ? raw.rectIndex : null,
-        cursorRectHeight: num(raw.cursorRectHeight)
+        cursorRectHeight: num(raw.cursorRectHeight),
+        coordinateSpace: code(raw.coordinateSpace, ['viewport', 'mirror-relative'])
       };
     }
 

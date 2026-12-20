@@ -99,8 +99,10 @@ function installTextareaGeometry(doc, options) {
     doc.createElement = (tag) => {
       const lower = String(tag).toLowerCase();
       if (lower === 'div' && doc.__mirrorConfig) {
+        doc.__mirrorCreateCount = (doc.__mirrorCreateCount || 0) + 1;
         const node = h('div', {});
         node.style = {};
+        doc.__lastMirror = node;
         node.getBoundingClientRect = () => {
           const cfg = doc.__mirrorConfig;
           if (cfg.mirrorInvalid) return { top: NaN, height: 0, width: 0 };
@@ -2200,10 +2202,12 @@ test('toggling list continuation off and on clears the automatic disable', async
   await settleListTimers();
   assert.equal(area.value, '- item');
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+  assert.notEqual(ctx.runtime.runtime.listContinuationFailure, null);
 
   ctx.runtime.setListContinuationEnabled(false);
   ctx.runtime.setListContinuationEnabled(true);
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure, null, 're-enabling clears the old failure diagnostic');
   assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
   applyTextareaNewline(area);
   await settleListTimers();
@@ -2790,19 +2794,53 @@ function setupTextareaDisplayLineCase(options) {
     area.value = value;
     return true;
   };
-  return { ctx, area };
+  return { ctx, area, doc };
 }
 
 test('textarea display line detection uses the mirror table and records diagnostics', () => {
   const table = [
-    { name: 'first line', text: 'wrapped line', caret: 6, cursorTop: 10, firstTop: 10, expect: true, result: 'first-line', reason: null },
-    { name: 'second wrapped line', text: 'wrapped line', caret: 10, cursorTop: 30, firstTop: 10, expect: false, result: 'not-first-line', reason: null },
-    { name: 'mirror height line count', text: 'wrapped line', caret: 10, markerInvalid: true, mirrorHeight: 40, firstTop: 10, expect: false, result: 'not-first-line', reason: null },
-    { name: 'no mirror rect', text: 'wrapped line', caret: 10, markerInvalid: true, mirrorInvalid: true, expect: false, result: 'unknown', reason: 'no-mirror-rect' },
-    { name: 'bad line height', text: 'wrapped line', caret: 6, cursorTop: 10, firstTop: 10, style: { lineHeight: '0px', fontSize: '16px', paddingTop: '0px' }, expect: false, result: 'unknown', reason: 'bad-line-height' },
-    { name: 'no computed style', text: 'wrapped line', caret: 6, style: null, expect: false, result: 'unknown', reason: 'no-style' },
-    { name: 'negative diff', text: 'wrapped line', caret: 6, cursorTop: -20, firstTop: 10, expect: false, result: 'unknown', reason: 'negative-diff' },
-    { name: 'diff beyond box height', text: 'wrapped line', caret: 6, cursorTop: 200, firstTop: 10, box: { top: 0, height: 40, width: 300 }, expect: false, result: 'unknown', reason: 'diff-too-large' }
+    {
+      name: 'first line', text: 'wrapped line', caret: 6, cursorTop: 10, firstTop: 10,
+      expect: true, result: 'first-line', reason: null, diagCursor: 0, diagFirst: 0
+    },
+    {
+      name: 'second wrapped line', text: 'wrapped line', caret: 10, cursorTop: 30, firstTop: 10,
+      expect: false, result: 'not-first-line', reason: null, diagCursor: 20, diagFirst: 0
+    },
+    {
+      name: 'mirror height line count', text: 'wrapped line', caret: 10, markerInvalid: true,
+      mirrorHeight: 40, firstTop: 10, expect: false, result: 'not-first-line', reason: null,
+      diagCursor: 20, diagFirst: 0
+    },
+    {
+      name: 'no mirror rect', text: 'wrapped line', caret: 10, markerInvalid: true, mirrorInvalid: true,
+      expect: false, result: 'unknown', reason: 'no-mirror-rect', diagCursor: null, diagFirst: null
+    },
+    {
+      name: 'bad line height', text: 'wrapped line', caret: 6, cursorTop: 10, firstTop: 10,
+      style: { lineHeight: '0px', fontSize: '16px', paddingTop: '0px' },
+      expect: false, result: 'unknown', reason: 'bad-line-height', diagCursor: 0, diagFirst: 0
+    },
+    {
+      name: 'no computed style', text: 'wrapped line', caret: 6, style: null,
+      expect: false, result: 'unknown', reason: 'no-style', diagCursor: null, diagFirst: null,
+      coordinateSpace: null
+    },
+    {
+      name: 'negative diff', text: 'wrapped line', caret: 6, cursorTop: -20, firstTop: 10,
+      expect: false, result: 'unknown', reason: 'negative-diff', diagCursor: -30, diagFirst: 0
+    },
+    {
+      name: 'diff beyond box height is long wrapped text', text: 'wrapped line', caret: 6,
+      cursorTop: 200, firstTop: 10, box: { top: 0, height: 40, width: 300 },
+      expect: false, result: 'not-first-line', reason: null, diagCursor: 190, diagFirst: 0
+    },
+    {
+      name: 'padding and border top in first top', text: 'wrapped line', caret: 6,
+      cursorTop: 15, firstTop: 10,
+      style: { lineHeight: '20px', fontSize: '16px', paddingTop: '2px', borderTopWidth: '3px' },
+      expect: true, result: 'first-line', reason: null, diagCursor: 5, diagFirst: 5
+    }
   ];
   for (const row of table) {
     const fixture = setupTextareaDisplayLineCase(row);
@@ -2812,17 +2850,15 @@ test('textarea display line detection uses the mirror table and records diagnost
     assert.equal(diag.elementType, 'textarea', row.name);
     assert.equal(diag.result, row.result, row.name);
     assert.equal(diag.reason, row.reason, row.name);
+    assert.equal(diag.coordinateSpace, row.coordinateSpace !== undefined ? row.coordinateSpace : 'mirror-relative', row.name);
     if (row.expect) {
       assert.equal(fixture.area.value, 'alpha', row.name + ': latest prompt is shown');
     } else {
       assert.equal(fixture.area.value, row.text, row.name + ': text is left alone');
     }
-    if (row.cursorTop !== undefined) assert.equal(diag.cursorTop, row.cursorTop, row.name);
-    if (row.firstTop !== undefined) assert.equal(diag.firstTop, row.firstTop, row.name);
+    assert.equal(diag.cursorTop, row.diagCursor, row.name + ': relative cursor top');
+    assert.equal(diag.firstTop, row.diagFirst, row.name + ': relative first top');
     assert.equal(JSON.stringify(fixture.ctx.runtime.snapshot()).includes('wrapped line'), false, row.name);
-
-    const sanitized = row.text && row.expect ? row.text : null;
-    if (sanitized) assert.equal(diag.elementType !== null, true);
   }
   const empty = setupTextareaDisplayLineCase({ text: '', caret: 0 });
   assert.equal(empty.ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', empty.area)), true);
@@ -2843,6 +2879,7 @@ test('contenteditable display line diagnostic records rect source, index, height
   assert.equal(diag.rectSource, 'client-rects');
   assert.equal(diag.rectIndex, 0);
   assert.equal(diag.cursorRectHeight, 20);
+  assert.equal(diag.coordinateSpace, 'viewport');
   assert.equal(JSON.stringify(fixture.ctx.runtime.snapshot()).includes('hidden wrapped draft'), false);
 
   const noRect = setupDisplayLineCase({ text: 'hidden wrapped draft', cursorRects: [] });
@@ -2851,4 +2888,259 @@ test('contenteditable display line diagnostic records rect source, index, height
   assert.equal(noRectDiag.result, 'unknown');
   assert.equal(noRectDiag.reason, 'no-caret-rect');
   assert.equal(noRectDiag.rectSource, null);
+});
+
+/* Fix tests: async verification invalidation, corruption diagnostics, mirror width, beforeinput defer, display diagnostics */
+
+test('async verification skips restore after the user submits and a new message appears', async () => {
+  const doc = buildMuseDom({ messages: [{ id: 'u1', role: 'user', text: 'alpha' }] });
+  const ctx = loadContent(doc, { verifyDelayMs: 40 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await new Promise((resolve) => setTimeout(resolve, 8));
+  assert.equal(area.value, '- item\n- ');
+
+  area.value = '';
+  area.selectionStart = area.selectionEnd = 0;
+  doc.log.appendChild(userItem('u9', 'submitted prompt'));
+  ctx.runtime.snapshot();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(area.value, '', 'a submitted draft is not resurrected');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+});
+
+test('async verification skips restore after a conversation switch', async () => {
+  const doc = buildMuseDom({ messages: [{ id: 'u1', role: 'user', text: 'alpha' }] });
+  const ctx = loadContent(doc, { verifyDelayMs: 40 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await new Promise((resolve) => setTimeout(resolve, 8));
+  assert.equal(area.value, '- item\n- ');
+  doc.location.pathname = '/c/conv-beta-456';
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(area.value, '- item\n- ', 'conversation switch does not restore the previous draft');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+});
+
+test('async verification skips restore after list exit, select-all delete, or undo', async () => {
+  const cases = [
+    {
+      name: 'list exit',
+      act(ctx, area) {
+        const event = shiftEnter(area);
+        const consumed = ctx.runtime.onListContinuationKeyDown(event);
+        return { consumed, expected: '- item\n' };
+      }
+    },
+    {
+      name: 'select-all delete',
+      act(ctx, area) {
+        area.value = '';
+        area.selectionStart = area.selectionEnd = 0;
+        ctx.runtime.onPromptHistoryInput({ target: area, inputType: 'deleteContentBackward' });
+        return { consumed: false, expected: '' };
+      }
+    },
+    {
+      name: 'undo',
+      act(ctx, area) {
+        area.value = '- item';
+        area.selectionStart = area.selectionEnd = 6;
+        ctx.runtime.onPromptHistoryInput({ target: area, inputType: 'historyUndo' });
+        return { consumed: false, expected: '- item' };
+      }
+    }
+  ];
+  for (const row of cases) {
+    const doc = buildMuseDom({ messages: [{ id: 'u1', role: 'user', text: 'alpha' }] });
+    const ctx = loadContent(doc, { verifyDelayMs: 40 });
+    ctx.runtime.setListContinuationEnabled(true);
+    const area = addTextarea(doc, '- item');
+    stubTextareaExec(doc, area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false, row.name);
+    applyTextareaNewline(area);
+    await new Promise((resolve) => setTimeout(resolve, 8));
+    assert.equal(area.value, '- item\n- ', row.name);
+    const result = row.act(ctx, area);
+    if (row.name === 'list exit') {
+      assert.equal(result.consumed, true, row.name);
+      assert.equal(area.value, result.expected, row.name);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(area.value, result.expected, row.name + ': user edit is not rolled back');
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, false, row.name);
+    assert.equal(ctx.runtime.runtime.listContinuationFailure, null, row.name);
+  }
+});
+
+test('async verification skips restore when the editable is disconnected', async () => {
+  const doc = buildMuseDom({ messages: [{ id: 'u1', role: 'user', text: 'alpha' }] });
+  const ctx = loadContent(doc, { verifyDelayMs: 40 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await new Promise((resolve) => setTimeout(resolve, 8));
+  const composer = doc.querySelector('[data-hatch-composer-root]');
+  composer.removeChild(area);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(area.value, '- item\n- ');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+});
+
+test('exec corruption recovered by beforeinput is recorded and disables continuation', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  let calls = 0;
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    calls += 1;
+    if (calls === 1) {
+      area.value = '';
+      area.selectionStart = area.selectionEnd = 0;
+      return true;
+    }
+    const start = area.selectionStart;
+    const end = area.selectionEnd;
+    area.value = area.value.slice(0, start) + value + area.value.slice(end);
+    area.selectionStart = area.selectionEnd = start + value.length;
+    return true;
+  };
+  area.addEventListener('beforeinput', (event) => {
+    if (event.inputType === 'insertText' && event.data === '- ') {
+      const start = area.selectionStart;
+      const end = area.selectionEnd;
+      area.value = area.value.slice(0, start) + event.data + area.value.slice(end);
+      area.selectionStart = area.selectionEnd = start + event.data.length;
+    }
+  });
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await settleListTimers();
+  assert.equal(area.value, '- item\n- ');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+  const failure = ctx.runtime.runtime.listContinuationFailure;
+  assert.equal(failure.path, 'list-continue');
+  assert.equal(failure.stage, 'sync-verify');
+  assert.equal(failure.method, 'beforeinput-insert-text');
+  assert.equal(failure.readbackEmpty, true);
+  assert.equal(failure.restored, false);
+});
+
+test('textarea mirror width excludes scrollbar client width and keeps box sizing', () => {
+  for (const row of [
+    { paddingLeft: '0px', paddingRight: '0px', clientWidth: 285, width: '300px', expected: '285px' },
+    { paddingLeft: '10px', paddingRight: '10px', clientWidth: 300, width: '320px', expected: '280px' }
+  ]) {
+    const fixture = setupTextareaDisplayLineCase({
+      text: 'wrapped line', caret: 6, cursorTop: 10, firstTop: 10,
+      style: {
+        lineHeight: '20px', fontSize: '16px', paddingTop: '0px', paddingBottom: '0px',
+        paddingLeft: row.paddingLeft, paddingRight: row.paddingRight, width: row.width,
+        whiteSpace: 'pre-wrap'
+      }
+    });
+    fixture.area.clientWidth = row.clientWidth;
+    assert.equal(fixture.ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', fixture.area)), true);
+    assert.equal(fixture.doc.__lastMirror.style.width, row.expected);
+    assert.equal(fixture.doc.__lastMirror.style.boxSizing, 'content-box');
+  }
+});
+
+test('prevented beforeinput defers marker judgment to async verification without restoring immediately', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc, { verifyDelayMs: 40 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  doc.execCommand = () => false;
+  area.addEventListener('beforeinput', (event) => {
+    if (event.inputType === 'insertText' && event.data === '- ') {
+      event.preventDefault();
+      setTimeout(() => {
+        const start = area.selectionStart;
+        const end = area.selectionEnd;
+        area.value = area.value.slice(0, start) + event.data + area.value.slice(end);
+        area.selectionStart = area.selectionEnd = start + event.data.length;
+      }, 10);
+    }
+  });
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(area.value, '- item\n', 'no immediate restore while beforeinput is pending');
+  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+  await new Promise((resolve) => setTimeout(resolve, 70));
+  assert.equal(area.value, '- item\n- ');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+});
+
+test('prevented beforeinput without later insertion restores at the async stage', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc, { verifyDelayMs: 25 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  doc.execCommand = () => false;
+  area.addEventListener('beforeinput', (event) => {
+    if (event.inputType === 'insertText' && event.data === '- ') event.preventDefault();
+  });
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(area.value, '- item');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure.stage, 'async-verify');
+  assert.equal(ctx.runtime.runtime.listContinuationFailure.restored, true);
+});
+
+test('long scrolled text is diagnosed as not-first-line and contenteditable fallback includes border top', () => {
+  const long = setupDisplayLineCase({
+    text: 'long wrapped text', cursorTop: 200, firstTop: 10,
+    box: { top: 10, height: 40, width: 300 }
+  });
+  assert.equal(long.ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', long.editable)), false);
+  const longDiag = long.ctx.runtime.snapshot().displayLineCheck;
+  assert.equal(longDiag.result, 'not-first-line');
+  assert.equal(longDiag.reason, null);
+  assert.equal(longDiag.diff, 190);
+
+  const border = setupDisplayLineCase({
+    text: 'line', cursorTop: 15, firstRects: [],
+    box: { top: 10, height: 100, width: 300 },
+    style: { lineHeight: '20px', fontSize: '16px', paddingTop: '2px', borderTopWidth: '3px' }
+  });
+  assert.equal(border.ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', border.editable)), true);
+  assert.equal(border.ctx.runtime.snapshot().displayLineCheck.firstTop, 15);
+});
+
+test('textarea skips the mirror when the caret is on a later logical line', () => {
+  const doc = buildMuseDom({ messages: [{ id: 'u1', role: 'user', text: 'alpha' }] });
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const composer = doc.querySelector('[data-hatch-composer-root]');
+  const area = h('textarea', {});
+  area.value = 'line one\nline two';
+  area.selectionStart = area.selectionEnd = 9;
+  composer.appendChild(area);
+  installTextareaGeometry(doc);
+  doc.__mirrorCreateCount = 0;
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', area)), false);
+  assert.equal(doc.__mirrorCreateCount, 0, 'no mirror is created for text after a newline');
+  const diag = ctx.runtime.snapshot().displayLineCheck;
+  assert.equal(diag.elementType, 'textarea');
+  assert.equal(diag.result, 'not-first-line');
+  assert.equal(diag.reason, 'prefix-newline');
 });
