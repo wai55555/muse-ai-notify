@@ -91,6 +91,7 @@ function installTextareaGeometry(doc, options) {
     mirrorHeight: opts.mirrorHeight,
     markerInvalid: !!opts.markerInvalid,
     markerZero: !!opts.markerZero,
+    markerOutside: !!opts.markerOutside,
     mirrorInvalid: !!opts.mirrorInvalid
   };
   doc.__mirrorConfig = config;
@@ -121,6 +122,7 @@ function installTextareaGeometry(doc, options) {
           const cfg = doc.__mirrorConfig;
           if (cfg.markerInvalid) return { top: NaN, height: 0, width: 0 };
           if (cfg.markerZero) return { top: cfg.cursorTop, height: 0, width: 0 };
+          if (cfg.markerOutside) return { top: cfg.cursorTop + 100, height: cfg.lineHeight, width: 1 };
           return { top: cfg.cursorTop, height: cfg.lineHeight, width: 1 };
         };
         return node;
@@ -2790,6 +2792,7 @@ function setupTextareaDisplayLineCase(options) {
     mirrorHeight: options.mirrorHeight,
     markerInvalid: options.markerInvalid,
     markerZero: options.markerZero,
+    markerOutside: options.markerOutside,
     mirrorInvalid: options.mirrorInvalid
   });
   doc.execCommand = (command, ui, value) => {
@@ -2831,12 +2834,13 @@ test('textarea display line detection uses the mirror table and records diagnost
       coordinateSpace: null
     },
     {
-      name: 'negative diff', text: 'wrapped line', caret: 6, cursorTop: -20, firstTop: 10,
-      expect: false, result: 'unknown', reason: 'negative-diff', diagCursor: -30, diagFirst: 0
+      name: 'negative diff', text: 'wrapped line', caret: 6, cursorTop: 10, firstTop: 10,
+      style: { lineHeight: '20px', fontSize: '16px', paddingTop: '20px', paddingBottom: '0px', width: '300px' },
+      expect: false, result: 'unknown', reason: 'negative-diff', diagCursor: 0, diagFirst: 20
     },
     {
       name: 'diff beyond box height is long wrapped text', text: 'wrapped line', caret: 6,
-      cursorTop: 200, firstTop: 10, box: { top: 0, height: 40, width: 300 },
+      cursorTop: 200, firstTop: 10, mirrorHeight: 220, box: { top: 0, height: 40, width: 300 },
       expect: false, result: 'not-first-line', reason: null, diagCursor: 190, diagFirst: 0
     },
     {
@@ -2874,8 +2878,8 @@ test('contenteditable display line diagnostic records rect source, index, height
   assert.equal(fixture.ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', fixture.editable)), true);
   const diag = fixture.ctx.runtime.snapshot().displayLineCheck;
   assert.equal(diag.elementType, 'contenteditable');
-  assert.equal(diag.cursorTop, 10);
-  assert.equal(diag.firstTop, 10);
+  assert.equal(diag.cursorTop, 0);
+  assert.equal(diag.firstTop, 0);
   assert.equal(diag.lineHeight, 20);
   assert.equal(diag.diff, 0);
   assert.equal(diag.result, 'first-line');
@@ -2883,7 +2887,7 @@ test('contenteditable display line diagnostic records rect source, index, height
   assert.equal(diag.rectSource, 'client-rects');
   assert.equal(diag.rectIndex, 0);
   assert.equal(diag.cursorRectHeight, 20);
-  assert.equal(diag.coordinateSpace, 'viewport');
+  assert.equal(diag.coordinateSpace, 'element-relative');
   assert.equal(JSON.stringify(fixture.ctx.runtime.snapshot()).includes('hidden wrapped draft'), false);
 
   const noRect = setupDisplayLineCase({ text: 'hidden wrapped draft', cursorRects: [] });
@@ -2892,6 +2896,7 @@ test('contenteditable display line diagnostic records rect source, index, height
   assert.equal(noRectDiag.result, 'unknown');
   assert.equal(noRectDiag.reason, 'no-caret-rect');
   assert.equal(noRectDiag.rectSource, null);
+  assert.equal(noRectDiag.coordinateSpace, 'element-relative');
 });
 
 /* Fix tests: async verification invalidation, corruption diagnostics, mirror width, beforeinput defer, display diagnostics */
@@ -3108,7 +3113,12 @@ test('prevented beforeinput without later insertion keeps the clean newline with
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.equal(area.value, '- item\n', 'clean newline stays and is not rolled back');
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
-  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+  const failure = ctx.runtime.runtime.listContinuationFailure;
+  assert.ok(failure, 'clean uninserted marker is recorded for diagnostics');
+  assert.equal(failure.path, 'list-continue');
+  assert.equal(failure.stage, 'async-verify');
+  assert.equal(failure.readbackEmpty, false);
+  assert.equal(failure.restored, false);
 });
 
 test('long scrolled text is diagnosed as not-first-line and contenteditable fallback includes border top', () => {
@@ -3128,7 +3138,7 @@ test('long scrolled text is diagnosed as not-first-line and contenteditable fall
     style: { lineHeight: '20px', fontSize: '16px', paddingTop: '2px', borderTopWidth: '3px' }
   });
   assert.equal(border.ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', border.editable)), true);
-  assert.equal(border.ctx.runtime.snapshot().displayLineCheck.firstTop, 15);
+  assert.equal(border.ctx.runtime.snapshot().displayLineCheck.firstTop, 5);
 });
 
 test('textarea skips the mirror when the caret is on a later logical line', () => {
@@ -3406,4 +3416,312 @@ test('textarea mirror uses fractional width, resets width constraints, rejects z
   const borderDiag = borderBottom.ctx.runtime.snapshot().displayLineCheck;
   assert.equal(borderDiag.result, 'first-line');
   assert.equal(borderDiag.firstTop, 2);
+});
+
+/* Fix tests: send baseline variants, composer-scoped edits, pending diagnostics, mirror details */
+
+test('empty baseline mouse send matching the draft is treated as a send, not host corruption', async () => {
+  const doc = buildMuseDom({ messages: [] });
+  const ctx = loadContent(doc, { verifyDelayMs: 40 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await new Promise((resolve) => setTimeout(resolve, 8));
+  assert.equal(area.value, '- item\n- ');
+  ctx.runtime.runtime.listContinuationFailure = {
+    at: 1, path: 'list-exit', stage: 'sync-verify', method: 'exec-delete',
+    readbackEmpty: false, restored: false
+  };
+  area.value = '';
+  area.selectionStart = area.selectionEnd = 0;
+  doc.log.appendChild(userItem('u1', '- item\n- '));
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(area.value, '', 'draft-matching sent message is recognized with an empty baseline');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+});
+
+test('send detection survives changed existing message keys and non-increasing counts', async () => {
+  const doc = buildMuseDom({
+    messages: [
+      { id: 'u1', role: 'user', text: 'alpha' },
+      { id: 'u2', role: 'user', text: 'beta' }
+    ]
+  });
+  const ctx = loadContent(doc, { verifyDelayMs: 40 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await new Promise((resolve) => setTimeout(resolve, 8));
+  assert.equal(area.value, '- item\n- ');
+  doc.log.textContent = '';
+  doc.log.appendChild(userItem('u2', 'beta edited'));
+  doc.log.appendChild(userItem('u9', 'sent replacement'));
+  area.value = '';
+  area.selectionStart = area.selectionEnd = 0;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(area.value, '', 'changed keys and equal count still detect the send');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+});
+
+test('mouse send button click cancels verification before the message DOM appears', async () => {
+  const doc = buildMuseDom({ messages: [{ id: 'u1', role: 'user', text: 'alpha' }] });
+  const ctx = loadContent(doc, { verifyDelayMs: 40 });
+  ctx.runtime.setListContinuationEnabled(true);
+  ctx.runtime.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await new Promise((resolve) => setTimeout(resolve, 8));
+  assert.equal(area.value, '- item\n- ');
+  const composer = doc.querySelector('[data-hatch-composer-root]');
+  const sendButton = h('button', {});
+  composer.appendChild(sendButton);
+  sendButton.dispatchEvent({ type: 'click', target: sendButton, preventDefault() {}, stopPropagation() {} });
+  area.value = '';
+  area.selectionStart = area.selectionEnd = 0;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(area.value, '', 'send click alone prevents restoration before message DOM arrives');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+  doc.log.appendChild(userItem('u2', 'sent later'));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(area.value, '');
+  ctx.runtime.stop();
+});
+
+test('input events outside the composer and internal replacement input do not cancel restore', async () => {
+  const doc = buildMuseDom({ messages: [{ id: 'u1', role: 'user', text: 'alpha' }] });
+  const ctx = loadContent(doc, { verifyDelayMs: 40 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await new Promise((resolve) => setTimeout(resolve, 8));
+  assert.equal(area.value, '- item\n- ');
+  const outside = h('textarea', {});
+  outside.value = 'other';
+  doc.body.appendChild(outside);
+  ctx.runtime.onPromptHistoryInput({ target: outside, inputType: 'insertFromPaste' });
+  ctx.runtime.runtime.promptInserting = true;
+  ctx.runtime.onPromptHistoryInput({ target: area, inputType: 'insertReplacementText' });
+  ctx.runtime.runtime.promptInserting = false;
+  area.value = '';
+  area.selectionStart = area.selectionEnd = 0;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(area.value, '- item');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure.stage, 'async-verify');
+});
+
+test('prompt history replacement and non-key editing inputs count as intervening edits', async () => {
+  const doc = buildMuseDom({
+    messages: [
+      { id: 'u1', role: 'user', text: 'alpha' },
+      { id: 'u2', role: 'user', text: 'beta' }
+    ]
+  });
+  const ctx = loadContent(doc, { verifyDelayMs: 40 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await new Promise((resolve) => setTimeout(resolve, 8));
+  assert.equal(area.value, '- item\n- ');
+  installTextareaGeometry(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  area.selectionStart = area.selectionEnd = 0;
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', area)), true);
+  assert.equal(area.value, 'beta');
+  area.value = '- item';
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(area.value, '- item');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+
+  for (const inputType of ['insertCompositionText', 'insertText']) {
+    const d = buildMuseDom({ messages: [{ id: 'u1', role: 'user', text: 'alpha' }] });
+    const c = loadContent(d, { verifyDelayMs: 40 });
+    c.runtime.setListContinuationEnabled(true);
+    const a = addTextarea(d, '- item');
+    stubTextareaExec(d, a);
+    assert.equal(c.runtime.onListContinuationKeyDown(shiftEnter(a)), false);
+    applyTextareaNewline(a);
+    await new Promise((resolve) => setTimeout(resolve, 8));
+    a.value = '- item';
+    c.runtime.onPromptHistoryInput({ target: a, inputType, data: 'typed' });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(a.value, '- item', inputType);
+    assert.equal(c.runtime.runtime.listContinuationDisabled, false, inputType);
+    assert.equal(c.runtime.runtime.listContinuationFailure, null, inputType);
+  }
+});
+
+test('AltGr and Ctrl+W editing keydowns cancel verification while non-editing keys do not', async () => {
+  for (const keyEventData of [
+    { key: '@', ctrlKey: true, altKey: true },
+    { key: 'w', ctrlKey: true }
+  ]) {
+    const doc = buildMuseDom({ messages: [{ id: 'u1', role: 'user', text: 'alpha' }] });
+    const ctx = loadContent(doc, { verifyDelayMs: 40 });
+    ctx.runtime.setListContinuationEnabled(true);
+    ctx.runtime.start();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const area = addTextarea(doc, '- item');
+    stubTextareaExec(doc, area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+    applyTextareaNewline(area);
+    await new Promise((resolve) => setTimeout(resolve, 8));
+    area.dispatchEvent(Object.assign({
+      type: 'keydown',
+      target: area,
+      preventDefault() {},
+      stopPropagation() {}
+    }, keyEventData));
+    area.value = '- item';
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(area.value, '- item', JSON.stringify(keyEventData));
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+    assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+    ctx.runtime.stop();
+  }
+});
+
+test('non-pending success clears an old failure diagnostic', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+  ctx.runtime.runtime.listContinuationFailure = {
+    at: 1, path: 'list-exit', stage: 'sync-verify', method: 'exec-delete',
+    readbackEmpty: false, restored: false
+  };
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await settleListTimers();
+  assert.equal(area.value, '- item\n- ');
+  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+});
+
+test('paste and drop input events dispatched through the document listener are recorded', async () => {
+  for (const inputType of ['insertFromPaste', 'insertFromDrop']) {
+    const doc = buildMuseDom({ messages: [{ id: 'u1', role: 'user', text: 'alpha' }] });
+    const ctx = loadContent(doc, { verifyDelayMs: 40 });
+    ctx.runtime.setListContinuationEnabled(true);
+    ctx.runtime.start();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const area = addTextarea(doc, '- item');
+    stubTextareaExec(doc, area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+    applyTextareaNewline(area);
+    await new Promise((resolve) => setTimeout(resolve, 8));
+    area.value = 'listener paste';
+    area.selectionStart = area.selectionEnd = area.value.length;
+    area.dispatchEvent({
+      type: 'input', target: area, inputType,
+      preventDefault() {}, stopPropagation() {}
+    });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(area.value, 'listener paste', inputType);
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, false, inputType);
+    assert.equal(ctx.runtime.runtime.listContinuationFailure, null, inputType);
+    ctx.runtime.stop();
+  }
+});
+
+test('pending non-corrupt pending-branch representation is kept without restore or disable', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc, { verifyDelayMs: 30 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  doc.execCommand = () => false;
+  area.addEventListener('beforeinput', (event) => {
+    if (event.inputType === 'insertText' && event.data === '- ') {
+      event.preventDefault();
+      setTimeout(() => {
+        area.value = '- item\n  -';
+        area.selectionStart = area.selectionEnd = area.value.length;
+      }, 5);
+    }
+  });
+  assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(area)), false);
+  applyTextareaNewline(area);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(area.value, '- item\n  -');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+});
+
+test('mirror copies writing mode styles and records width, scrollbar, transform diagnostics', () => {
+  const fixture = setupTextareaDisplayLineCase({
+    text: 'wrapped line', caret: 6, cursorTop: 10, firstTop: 10,
+    style: {
+      lineHeight: '20px', fontSize: '16px', paddingTop: '0px', paddingBottom: '0px',
+      paddingLeft: '0px', paddingRight: '0px', width: '300px', whiteSpace: 'pre-wrap',
+      direction: 'rtl', unicodeBidi: 'embed', textAlign: 'right', hyphens: 'auto',
+      lineBreak: 'loose', fontVariationSettings: '"wght" 400', fontFeatureSettings: '"liga" 1',
+      fontStretch: 'condensed', transform: 'scale(1)'
+    }
+  });
+  fixture.area.clientWidth = 285;
+  fixture.area.offsetWidth = 300;
+  assert.equal(fixture.ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', fixture.area)), true);
+  const mirrorStyle = fixture.doc.__lastMirror.style;
+  assert.equal(mirrorStyle.direction, 'rtl');
+  assert.equal(mirrorStyle.unicodeBidi, 'embed');
+  assert.equal(mirrorStyle.textAlign, 'right');
+  assert.equal(mirrorStyle.hyphens, 'auto');
+  assert.equal(mirrorStyle.lineBreak, 'loose');
+  assert.equal(mirrorStyle.fontVariationSettings, '"wght" 400');
+  assert.equal(mirrorStyle.fontFeatureSettings, '"liga" 1');
+  assert.equal(mirrorStyle.fontStretch, 'condensed');
+  const diag = fixture.ctx.runtime.snapshot().displayLineCheck;
+  assert.equal(diag.mirrorWidth, 285);
+  assert.equal(diag.scrollbarVisible, true);
+  assert.equal(diag.hasTransform, true);
+});
+
+test('mirror rejects out-of-range fractional correction and outside-range marker rects while using fallback', () => {
+  const wide = setupTextareaDisplayLineCase({
+    text: 'wrapped line', caret: 6, cursorTop: 10, firstTop: 10,
+    style: {
+      lineHeight: '20px', fontSize: '16px', paddingTop: '0px', paddingBottom: '0px',
+      paddingLeft: '0px', paddingRight: '0px', width: '300px', whiteSpace: 'pre-wrap'
+    }
+  });
+  wide.area.clientWidth = 285;
+  wide.area.offsetWidth = 300;
+  wide.area.getBoundingClientRect = () => ({ top: 0, height: 100, width: 302 });
+  wide.ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', wide.area));
+  assert.equal(wide.doc.__lastMirror.style.width, '285px', 'fractional correction >= 2px is rejected');
+
+  const zeroFallback = setupTextareaDisplayLineCase({
+    text: 'wrapped line', caret: 6, cursorTop: 10, firstTop: 10,
+    markerZero: true, mirrorHeight: 40, lineHeight: 20
+  });
+  assert.equal(zeroFallback.ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', zeroFallback.area)), false);
+  const zeroDiag = zeroFallback.ctx.runtime.snapshot().displayLineCheck;
+  assert.equal(zeroDiag.rectSource, 'mirror-height');
+  assert.equal(zeroDiag.result, 'not-first-line');
+  assert.equal(zeroDiag.cursorTop, 20);
+
+  const outside = setupTextareaDisplayLineCase({
+    text: 'wrapped line', caret: 6, cursorTop: 10, firstTop: 10,
+    markerOutside: true, mirrorHeight: 20, lineHeight: 20
+  });
+  assert.equal(outside.ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', outside.area)), true);
+  const outsideDiag = outside.ctx.runtime.snapshot().displayLineCheck;
+  assert.equal(outsideDiag.rectSource, 'mirror-height');
+  assert.equal(outsideDiag.result, 'first-line');
 });

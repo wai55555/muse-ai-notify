@@ -1101,7 +1101,10 @@
           ? raw.rectSource : null,
         rectIndex: typeof raw.rectIndex === 'number' && isFinite(raw.rectIndex) ? raw.rectIndex : null,
         cursorRectHeight: num(raw.cursorRectHeight),
-        coordinateSpace: code(raw.coordinateSpace, ['viewport', 'mirror-relative'])
+        coordinateSpace: code(raw.coordinateSpace, ['viewport', 'element-relative', 'mirror-relative']),
+        mirrorWidth: num(raw.mirrorWidth),
+        scrollbarVisible: typeof raw.scrollbarVisible === 'boolean' ? raw.scrollbarVisible : null,
+        hasTransform: typeof raw.hasTransform === 'boolean' ? raw.hasTransform : null
       };
     }
 
