@@ -2117,3 +2117,42 @@ test('unresolved stale-generation orphan retries on a later scan after throttle'
   assert.equal(ctx.core.memory.tabContentGeneration[1], 6);
   assert.equal(ctx.core.memory.healthByTab[1], undefined);
 });
+
+/* Fix tests: list continuation and display line diagnostics */
+
+test('diagnostics retain list continuation failure and display line materials without body text', async () => {
+  const ctx = setup({});
+  ctx.tabSnapshots[1] = snapshot({
+    listContinuationFailure: {
+      at: 123, path: 'list-continue', stage: 'async-verify', method: 'exec-insert-text',
+      readbackEmpty: true, restored: true, body: 'secret draft body'
+    },
+    displayLineCheck: {
+      at: 124, elementType: 'textarea', cursorTop: 30, firstTop: 10, lineHeight: 20, diff: 20,
+      result: 'not-first-line', reason: null, rectSource: 'mirror-span', rectIndex: 0,
+      cursorRectHeight: 20, body: 'secret draft body'
+    }
+  });
+  await ctx.scan();
+  const diagnostics = ctx.core.buildDiagnostics();
+  const entry = diagnostics.tabs.find((item) => item.tabId === 1);
+  assert.deepEqual(plain(entry.listContinuationFailure), {
+    at: 123, path: 'list-continue', stage: 'async-verify', method: 'exec-insert-text',
+    readbackEmpty: true, restored: true
+  });
+  assert.deepEqual(plain(entry.displayLineCheck), {
+    at: 124, elementType: 'textarea', cursorTop: 30, firstTop: 10, lineHeight: 20, diff: 20,
+    result: 'not-first-line', reason: null, rectSource: 'mirror-span', rectIndex: 0,
+    cursorRectHeight: 20
+  });
+  const json = JSON.stringify(diagnostics);
+  assert.equal(json.includes('secret draft body'), false);
+  assert.equal(json.includes('body'), false);
+
+  const persisted = ctx.fake.storage.session._data();
+  const restarted = setup({ session: persisted });
+  await restarted.core.init();
+  const after = restarted.core.buildDiagnostics().tabs.find((item) => item.tabId === 1);
+  assert.deepEqual(plain(after.listContinuationFailure), plain(entry.listContinuationFailure));
+  assert.deepEqual(plain(after.displayLineCheck), plain(entry.displayLineCheck));
+});

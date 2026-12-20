@@ -56,6 +56,7 @@
       listContinuationEnabled: false,
       listContinuationDisabled: false,
       listContinuationFailure: null,
+      displayLineDiagnostic: null,
       promptNav: null,
       promptDraftStash: null,
       promptDraftInherited: false,
@@ -652,6 +653,7 @@
         contentGeneration: typeof runtime.generation === 'number' ? runtime.generation : null,
         listContinuationAutoDisabled: runtime.listContinuationDisabled === true,
         listContinuationFailure: runtime.listContinuationFailure ? Object.assign({}, runtime.listContinuationFailure) : null,
+        displayLineCheck: runtime.displayLineDiagnostic ? Object.assign({}, runtime.displayLineDiagnostic) : null,
         composerDetected: !!(dom.queryOne(doc, sel.composerRoot) || dom.queryOne(doc, sel.composerChrome)),
         healthCode: deadShell ? HEALTH_CODE.DEAD_SHELL : (messages.hasLog ? HEALTH_CODE.OK : HEALTH_CODE.SELECTOR_MISSING)
       };
@@ -1479,25 +1481,38 @@
       return out;
     }
 
-    function rectTopOfRange(range) {
+    function rangeRectInfo(range) {
       if (!range) return null;
       try {
-        let rect = null;
         if (typeof range.getClientRects === 'function') {
           const rects = range.getClientRects();
-          if (rects && rects.length > 0) rect = rects[0];
+          if (rects && rects.length > 0) {
+            const rect = rects[0];
+            const top = typeof rect.top === 'number' ? rect.top : NaN;
+            const height = typeof rect.height === 'number' ? rect.height : null;
+            if (!isFinite(top)) return null;
+            if (typeof rect.height === 'number' && rect.height <= 0) return null;
+            return { top, height, source: 'client-rects', index: 0 };
+          }
         }
-        if (!rect && typeof range.getBoundingClientRect === 'function') {
-          rect = range.getBoundingClientRect();
+        if (typeof range.getBoundingClientRect === 'function') {
+          const rect = range.getBoundingClientRect();
+          if (!rect) return null;
+          const top = typeof rect.top === 'number' ? rect.top : NaN;
+          const height = typeof rect.height === 'number' ? rect.height : null;
+          if (!isFinite(top)) return null;
+          if (typeof rect.height === 'number' && rect.height <= 0) return null;
+          return { top, height, source: 'bounding-rect', index: null };
         }
-        if (!rect) return null;
-        const top = typeof rect.top === 'number' ? rect.top : NaN;
-        if (!isFinite(top)) return null;
-        if (typeof rect.height === 'number' && rect.height <= 0) return null;
-        return top;
       } catch (err) {
         return null;
       }
+      return null;
+    }
+
+    function rectTopOfRange(range) {
+      const info = rangeRectInfo(range);
+      return info ? info.top : null;
     }
 
     function computedStyleOf(el) {
@@ -1524,20 +1539,24 @@
       return value;
     }
 
-    function caretRectTop(el) {
+    function caretRectInfo(el) {
       try {
         const selection = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
-        if (!selection || selection.rangeCount <= 0) return null;
+        if (!selection || selection.rangeCount <= 0) return { info: null, reason: 'no-caret-range' };
         const range = selection.getRangeAt(0);
-        if (!range) return null;
-        if (range.startContainer && range.startContainer !== el && !isDescendantOf(range.startContainer, el)) return null;
-        return rectTopOfRange(range);
+        if (!range) return { info: null, reason: 'no-caret-range' };
+        if (range.startContainer && range.startContainer !== el && !isDescendantOf(range.startContainer, el)) {
+          return { info: null, reason: 'range-outside' };
+        }
+        const info = rangeRectInfo(range);
+        if (!info) return { info: null, reason: 'no-caret-rect' };
+        return { info, reason: null };
       } catch (err) {
-        return null;
+        return { info: null, reason: 'caret-error' };
       }
     }
 
-    function firstLineTopOf(el, style) {
+    function firstLineTopInfo(el, style) {
       try {
         if (doc && typeof doc.createRange === 'function') {
           const startRange = doc.createRange();
@@ -1545,56 +1564,343 @@
             if (typeof startRange.selectNodeContents === 'function') startRange.selectNodeContents(el);
             else if (typeof startRange.setStart === 'function') startRange.setStart(el, 0);
             if (typeof startRange.collapse === 'function') startRange.collapse(true);
-            const top = rectTopOfRange(startRange);
-            if (top !== null) return top;
+            const info = rangeRectInfo(startRange);
+            if (info) return { top: info.top, source: 'start-range', height: info.height, index: info.index };
           }
         }
       } catch (err) { /* try fallback */ }
       try {
-        if (typeof el.scrollTop === 'number' && el.scrollTop > 0) return null;
-        if (typeof el.getBoundingClientRect !== 'function') return null;
+        if (typeof el.scrollTop === 'number' && el.scrollTop > 0) {
+          return { top: null, source: 'box-fallback', reason: 'scrolled-fallback' };
+        }
+        if (typeof el.getBoundingClientRect !== 'function') {
+          return { top: null, source: 'box-fallback', reason: 'no-box' };
+        }
         const box = el.getBoundingClientRect();
-        if (!box || typeof box.top !== 'number' || !isFinite(box.top)) return null;
-        if (!style) return null;
+        if (!box || typeof box.top !== 'number' || !isFinite(box.top)) {
+          return { top: null, source: 'box-fallback', reason: 'no-box' };
+        }
+        if (!style) return { top: null, source: 'box-fallback', reason: 'no-style' };
         const paddingTop = parseFloat(style.paddingTop);
-        if (!isFinite(paddingTop)) return null;
-        return box.top + paddingTop;
+        if (!isFinite(paddingTop)) return { top: null, source: 'box-fallback', reason: 'bad-padding' };
+        return { top: box.top + paddingTop, source: 'box-padding', height: null, index: null };
       } catch (err) {
-        return null;
+        return { top: null, source: 'box-fallback', reason: 'box-error' };
       }
     }
 
-    function isDisplayFirstLine(el, text) {
+    function finiteOrNull(value) {
+      return typeof value === 'number' && isFinite(value) ? value : null;
+    }
+
+    function recordDisplayLineCheck(entry) {
+      const clean = {
+        at: now(),
+        elementType: entry && entry.elementType ? entry.elementType : null,
+        cursorTop: finiteOrNull(entry && entry.cursorTop),
+        firstTop: finiteOrNull(entry && entry.firstTop),
+        lineHeight: finiteOrNull(entry && entry.lineHeight),
+        diff: finiteOrNull(entry && entry.diff),
+        result: entry && entry.result ? entry.result : 'unknown',
+        reason: entry && entry.reason ? entry.reason : null,
+        rectSource: entry && entry.rectSource ? entry.rectSource : null,
+        rectIndex: typeof (entry && entry.rectIndex) === 'number' ? entry.rectIndex : null,
+        cursorRectHeight: finiteOrNull(entry && entry.cursorRectHeight)
+      };
+      runtime.displayLineDiagnostic = clean;
+      return clean;
+    }
+
+    function evaluateContenteditableDisplayLine(el) {
       const style = computedStyleOf(el);
-      const caretTop = caretRectTop(el);
-      if (caretTop === null) return false;
-      const firstTop = firstLineTopOf(el, style);
-      if (firstTop === null) return false;
+      const caret = caretRectInfo(el);
       const lineHeight = lineHeightOf(el, style);
-      if (lineHeight === null) return false;
-      const diff = caretTop - firstTop;
-      if (!isFinite(diff)) return false;
-      if (diff < -lineHeight * 0.5) return false;
+      const first = firstLineTopInfo(el, style);
+      const diagBase = {
+        elementType: 'contenteditable',
+        cursorTop: caret.info ? caret.info.top : null,
+        rectSource: caret.info ? caret.info.source : null,
+        rectIndex: caret.info ? caret.info.index : null,
+        cursorRectHeight: caret.info ? caret.info.height : null,
+        firstTop: first.top,
+        lineHeight
+      };
+      if (!style) {
+        return {
+          first: false,
+          diag: recordDisplayLineCheck(Object.assign({}, diagBase, {
+            result: 'unknown', reason: 'no-style'
+          }))
+        };
+      }
+      if (!caret.info) {
+        return {
+          first: false,
+          diag: recordDisplayLineCheck(Object.assign({}, diagBase, {
+            result: 'unknown', reason: caret.reason || 'no-caret-rect'
+          }))
+        };
+      }
+      if (first.top === null) {
+        return {
+          first: false,
+          diag: recordDisplayLineCheck(Object.assign({}, diagBase, {
+            result: 'unknown', reason: first.reason || 'no-first-top'
+          }))
+        };
+      }
+      if (lineHeight === null) {
+        return {
+          first: false,
+          diag: recordDisplayLineCheck(Object.assign({}, diagBase, {
+            result: 'unknown', reason: 'bad-line-height'
+          }))
+        };
+      }
+      const diff = caret.info.top - first.top;
+      if (!isFinite(diff)) {
+        return {
+          first: false,
+          diag: recordDisplayLineCheck(Object.assign({}, diagBase, {
+            diff: null, result: 'unknown', reason: 'bad-diff'
+          }))
+        };
+      }
+      if (diff < -lineHeight * 0.5) {
+        return {
+          first: false,
+          diag: recordDisplayLineCheck(Object.assign({}, diagBase, {
+            diff, result: 'unknown', reason: 'negative-diff'
+          }))
+        };
+      }
       try {
         if (typeof el.getBoundingClientRect === 'function') {
           const box = el.getBoundingClientRect();
           if (box && typeof box.height === 'number' && isFinite(box.height) && box.height > 0 && diff > box.height) {
-            return false;
+            return {
+              first: false,
+              diag: recordDisplayLineCheck(Object.assign({}, diagBase, {
+                diff, result: 'unknown', reason: 'diff-too-large'
+              }))
+            };
           }
         }
       } catch (err) { /* ignore */ }
-      return diff < lineHeight * 0.5;
+      const isFirst = diff < lineHeight * 0.5;
+      return {
+        first: isFirst,
+        diag: recordDisplayLineCheck(Object.assign({}, diagBase, {
+          diff,
+          result: isFirst ? 'first-line' : 'not-first-line',
+          reason: null
+        }))
+      };
+    }
+
+    function copyMirrorStyle(mirror, style) {
+      if (!mirror || !mirror.style || !style) return false;
+      const target = mirror.style;
+      const props = ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontVariant', 'lineHeight',
+        'letterSpacing', 'wordSpacing', 'textTransform', 'textIndent', 'paddingTop', 'paddingRight',
+        'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth',
+        'borderLeftWidth', 'borderStyle', 'boxSizing', 'tabSize', 'whiteSpace', 'wordWrap', 'overflowWrap',
+        'wordBreak', 'width'];
+      for (const prop of props) {
+        try {
+          if (style[prop] !== undefined && style[prop] !== null && style[prop] !== '') target[prop] = style[prop];
+        } catch (err) { /* ignore */ }
+      }
+      target.position = 'absolute';
+      target.visibility = 'hidden';
+      target.top = '-9999px';
+      target.left = '-9999px';
+      target.height = 'auto';
+      target.minHeight = '0';
+      target.maxHeight = 'none';
+      target.overflow = 'hidden';
+      if (!target.whiteSpace) target.whiteSpace = 'pre-wrap';
+      if (!target.wordWrap) target.wordWrap = 'break-word';
+      if (!target.overflowWrap) target.overflowWrap = 'break-word';
+      return true;
+    }
+
+    function evaluateTextareaDisplayLine(el, text, caret) {
+      const style = computedStyleOf(el);
+      if (!style) {
+        return {
+          first: false,
+          diag: recordDisplayLineCheck({ elementType: 'textarea', result: 'unknown', reason: 'no-style' })
+        };
+      }
+      const lineHeight = lineHeightOf(el, style);
+      const body = doc && (doc.body || doc.documentElement);
+      if (!body || !doc || typeof doc.createElement !== 'function') {
+        return {
+          first: false,
+          diag: recordDisplayLineCheck({ elementType: 'textarea', lineHeight, result: 'unknown', reason: 'no-mirror-host' })
+        };
+      }
+      let mirror = null;
+      let marker = null;
+      try {
+        mirror = doc.createElement('div');
+        if (!mirror || !copyMirrorStyle(mirror, style)) {
+          return {
+            first: false,
+            diag: recordDisplayLineCheck({ elementType: 'textarea', lineHeight, result: 'unknown', reason: 'no-mirror-style' })
+          };
+        }
+        if (typeof mirror.setAttribute === 'function') mirror.setAttribute('aria-hidden', 'true');
+        mirror.textContent = text.slice(0, caret);
+        marker = doc.createElement('span');
+        if (marker) {
+          marker.textContent = '\u200b';
+          if (typeof mirror.appendChild === 'function') mirror.appendChild(marker);
+        }
+        if (typeof body.appendChild === 'function') body.appendChild(mirror);
+
+        let cursorTop = null;
+        let cursorHeight = null;
+        let rectSource = null;
+        if (marker && typeof marker.getBoundingClientRect === 'function') {
+          const markerRect = marker.getBoundingClientRect();
+          if (markerRect && typeof markerRect.top === 'number' && isFinite(markerRect.top)) {
+            cursorTop = markerRect.top;
+            cursorHeight = typeof markerRect.height === 'number' ? markerRect.height : null;
+            rectSource = 'mirror-span';
+          }
+        }
+        let mirrorRect = null;
+        if (typeof mirror.getBoundingClientRect === 'function') mirrorRect = mirror.getBoundingClientRect();
+        let firstTop = null;
+        if (mirrorRect && typeof mirrorRect.top === 'number' && isFinite(mirrorRect.top)) {
+          const padTop = parseFloat(style.paddingTop);
+          firstTop = mirrorRect.top + (isFinite(padTop) ? padTop : 0);
+        }
+        if (cursorTop === null && mirrorRect && typeof mirrorRect.height === 'number'
+          && isFinite(mirrorRect.height) && mirrorRect.height > 0 && lineHeight !== null) {
+          const padTop = parseFloat(style.paddingTop) || 0;
+          const padBottom = parseFloat(style.paddingBottom) || 0;
+          const contentHeight = Math.max(0, mirrorRect.height - padTop - padBottom);
+          const lines = Math.max(1, Math.round(contentHeight / lineHeight));
+          if (firstTop === null) firstTop = mirrorRect.top + padTop;
+          cursorTop = firstTop + (lines - 1) * lineHeight;
+          cursorHeight = lineHeight;
+          rectSource = 'mirror-height';
+        }
+        const diagBase = {
+          elementType: 'textarea',
+          cursorTop,
+          firstTop,
+          lineHeight,
+          rectSource,
+          cursorRectHeight: cursorHeight
+        };
+        if (cursorTop === null) {
+          return {
+            first: false,
+            diag: recordDisplayLineCheck(Object.assign({}, diagBase, {
+              result: 'unknown', reason: 'no-mirror-rect'
+            }))
+          };
+        }
+        if (lineHeight === null) {
+          return {
+            first: false,
+            diag: recordDisplayLineCheck(Object.assign({}, diagBase, {
+              result: 'unknown', reason: 'bad-line-height'
+            }))
+          };
+        }
+        if (firstTop === null) {
+          return {
+            first: false,
+            diag: recordDisplayLineCheck(Object.assign({}, diagBase, {
+              result: 'unknown', reason: 'no-first-top'
+            }))
+          };
+        }
+        const diff = cursorTop - firstTop;
+        if (!isFinite(diff)) {
+          return {
+            first: false,
+            diag: recordDisplayLineCheck(Object.assign({}, diagBase, {
+              diff: null, result: 'unknown', reason: 'bad-diff'
+            }))
+          };
+        }
+        if (diff < -lineHeight * 0.5) {
+          return {
+            first: false,
+            diag: recordDisplayLineCheck(Object.assign({}, diagBase, {
+              diff, result: 'unknown', reason: 'negative-diff'
+            }))
+          };
+        }
+        try {
+          if (typeof el.getBoundingClientRect === 'function') {
+            const box = el.getBoundingClientRect();
+            if (box && typeof box.height === 'number' && isFinite(box.height) && box.height > 0 && diff > box.height) {
+              return {
+                first: false,
+                diag: recordDisplayLineCheck(Object.assign({}, diagBase, {
+                  diff, result: 'unknown', reason: 'diff-too-large'
+                }))
+              };
+            }
+          }
+        } catch (err) { /* ignore */ }
+        const isFirst = diff < lineHeight * 0.5;
+        return {
+          first: isFirst,
+          diag: recordDisplayLineCheck(Object.assign({}, diagBase, {
+            diff,
+            result: isFirst ? 'first-line' : 'not-first-line',
+            reason: null
+          }))
+        };
+      } catch (err) {
+        return {
+          first: false,
+          diag: recordDisplayLineCheck({ elementType: 'textarea', lineHeight, result: 'unknown', reason: 'mirror-error' })
+        };
+      } finally {
+        try {
+          if (mirror) {
+            if (mirror.parentElement && typeof mirror.parentElement.removeChild === 'function') {
+              mirror.parentElement.removeChild(mirror);
+            } else if (body && typeof body.removeChild === 'function') {
+              body.removeChild(mirror);
+            }
+          }
+        } catch (err) { /* ignore */ }
+      }
     }
 
     function isFirstLine(el) {
       const text = readEditableText(el);
-      if (!text) return true;
       const tag = el.tagName || '';
-      if (tag === 'TEXTAREA' || tag === 'INPUT') {
-        const start = typeof el.selectionStart === 'number' ? el.selectionStart : text.length;
-        return text.slice(0, start).indexOf('\n') === -1;
+      const elementType = tag === 'TEXTAREA' ? 'textarea' : (tag === 'INPUT' ? 'input' : 'contenteditable');
+      if (!text) {
+        recordDisplayLineCheck({ elementType, result: 'first-line', reason: 'empty-text' });
+        return true;
       }
-      return isDisplayFirstLine(el, text);
+      if (tag === 'TEXTAREA') {
+        const start = typeof el.selectionStart === 'number' ? el.selectionStart : text.length;
+        return evaluateTextareaDisplayLine(el, text, start).first;
+      }
+      if (tag === 'INPUT') {
+        const start = typeof el.selectionStart === 'number' ? el.selectionStart : text.length;
+        const first = text.slice(0, start).indexOf('\n') === -1;
+        recordDisplayLineCheck({
+          elementType: 'input',
+          result: first ? 'first-line' : 'not-first-line',
+          reason: 'input-logical'
+        });
+        return first;
+      }
+      return evaluateContenteditableDisplayLine(el).first;
     }
 
     function preventPromptEvent(event) {

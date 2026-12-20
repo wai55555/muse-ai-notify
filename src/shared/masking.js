@@ -15,7 +15,7 @@
     'reply', 'approval', 'background', 'failure', 'quota', 'refusal',
     'selector-missing', 'dead-shell', 'tab-gone', 'provider-unavailable',
     'delivery-unconfirmed', 'type-mismatch', 'cancelled-system', 'stalled',
-    'discarded'
+    'discarded', 'textarea', 'contenteditable', 'input'
   ]);
 
   function maskString(value, options) {

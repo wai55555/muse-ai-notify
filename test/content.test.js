@@ -2761,3 +2761,94 @@ test('marker insertion falls back to synthetic beforeinput when execCommand fail
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
   assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
 });
+
+function setupTextareaDisplayLineCase(options) {
+  const doc = buildMuseDom({
+    messages: [{ id: 'u1', role: 'user', text: 'alpha' }]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const composer = doc.querySelector('[data-hatch-composer-root]');
+  const area = h('textarea', {});
+  area.value = options.text || '';
+  area.selectionStart = options.caret || 0;
+  area.selectionEnd = options.caret || 0;
+  composer.appendChild(area);
+  area.getBoundingClientRect = () => options.box || { top: 0, height: 100, width: 300 };
+  installTextareaGeometry(doc, {
+    style: options.style,
+    firstTop: options.firstTop,
+    cursorTop: options.cursorTop,
+    lineHeight: options.lineHeight,
+    mirrorHeight: options.mirrorHeight,
+    markerInvalid: options.markerInvalid,
+    mirrorInvalid: options.mirrorInvalid
+  });
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    area.value = value;
+    return true;
+  };
+  return { ctx, area };
+}
+
+test('textarea display line detection uses the mirror table and records diagnostics', () => {
+  const table = [
+    { name: 'first line', text: 'wrapped line', caret: 6, cursorTop: 10, firstTop: 10, expect: true, result: 'first-line', reason: null },
+    { name: 'second wrapped line', text: 'wrapped line', caret: 10, cursorTop: 30, firstTop: 10, expect: false, result: 'not-first-line', reason: null },
+    { name: 'mirror height line count', text: 'wrapped line', caret: 10, markerInvalid: true, mirrorHeight: 40, firstTop: 10, expect: false, result: 'not-first-line', reason: null },
+    { name: 'no mirror rect', text: 'wrapped line', caret: 10, markerInvalid: true, mirrorInvalid: true, expect: false, result: 'unknown', reason: 'no-mirror-rect' },
+    { name: 'bad line height', text: 'wrapped line', caret: 6, cursorTop: 10, firstTop: 10, style: { lineHeight: '0px', fontSize: '16px', paddingTop: '0px' }, expect: false, result: 'unknown', reason: 'bad-line-height' },
+    { name: 'no computed style', text: 'wrapped line', caret: 6, style: null, expect: false, result: 'unknown', reason: 'no-style' },
+    { name: 'negative diff', text: 'wrapped line', caret: 6, cursorTop: -20, firstTop: 10, expect: false, result: 'unknown', reason: 'negative-diff' },
+    { name: 'diff beyond box height', text: 'wrapped line', caret: 6, cursorTop: 200, firstTop: 10, box: { top: 0, height: 40, width: 300 }, expect: false, result: 'unknown', reason: 'diff-too-large' }
+  ];
+  for (const row of table) {
+    const fixture = setupTextareaDisplayLineCase(row);
+    const entered = fixture.ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', fixture.area));
+    assert.equal(entered, row.expect, row.name);
+    const diag = fixture.ctx.runtime.snapshot().displayLineCheck;
+    assert.equal(diag.elementType, 'textarea', row.name);
+    assert.equal(diag.result, row.result, row.name);
+    assert.equal(diag.reason, row.reason, row.name);
+    if (row.expect) {
+      assert.equal(fixture.area.value, 'alpha', row.name + ': latest prompt is shown');
+    } else {
+      assert.equal(fixture.area.value, row.text, row.name + ': text is left alone');
+    }
+    if (row.cursorTop !== undefined) assert.equal(diag.cursorTop, row.cursorTop, row.name);
+    if (row.firstTop !== undefined) assert.equal(diag.firstTop, row.firstTop, row.name);
+    assert.equal(JSON.stringify(fixture.ctx.runtime.snapshot()).includes('wrapped line'), false, row.name);
+
+    const sanitized = row.text && row.expect ? row.text : null;
+    if (sanitized) assert.equal(diag.elementType !== null, true);
+  }
+  const empty = setupTextareaDisplayLineCase({ text: '', caret: 0 });
+  assert.equal(empty.ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', empty.area)), true);
+  assert.equal(empty.ctx.runtime.snapshot().displayLineCheck.reason, 'empty-text');
+});
+
+test('contenteditable display line diagnostic records rect source, index, height, and no body text', () => {
+  const fixture = setupDisplayLineCase({ text: 'hidden wrapped draft', cursorTop: 10, firstTop: 10 });
+  assert.equal(fixture.ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', fixture.editable)), true);
+  const diag = fixture.ctx.runtime.snapshot().displayLineCheck;
+  assert.equal(diag.elementType, 'contenteditable');
+  assert.equal(diag.cursorTop, 10);
+  assert.equal(diag.firstTop, 10);
+  assert.equal(diag.lineHeight, 20);
+  assert.equal(diag.diff, 0);
+  assert.equal(diag.result, 'first-line');
+  assert.equal(diag.reason, null);
+  assert.equal(diag.rectSource, 'client-rects');
+  assert.equal(diag.rectIndex, 0);
+  assert.equal(diag.cursorRectHeight, 20);
+  assert.equal(JSON.stringify(fixture.ctx.runtime.snapshot()).includes('hidden wrapped draft'), false);
+
+  const noRect = setupDisplayLineCase({ text: 'hidden wrapped draft', cursorRects: [] });
+  assert.equal(noRect.ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', noRect.editable)), false);
+  const noRectDiag = noRect.ctx.runtime.snapshot().displayLineCheck;
+  assert.equal(noRectDiag.result, 'unknown');
+  assert.equal(noRectDiag.reason, 'no-caret-rect');
+  assert.equal(noRectDiag.rectSource, null);
+});

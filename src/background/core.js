@@ -1084,6 +1084,26 @@
       if (memory.snapshotErrors.length > 10) memory.snapshotErrors.length = 10;
     }
 
+    function sanitizeDisplayLineCheck(raw) {
+      if (!raw || typeof raw !== 'object') return null;
+      const num = (v) => (typeof v === 'number' && isFinite(v) ? v : null);
+      const code = (v, allowed) => (typeof v === 'string' && allowed.indexOf(v) !== -1 ? v : null);
+      return {
+        at: num(raw.at),
+        elementType: code(raw.elementType, ['textarea', 'contenteditable', 'input']),
+        cursorTop: num(raw.cursorTop),
+        firstTop: num(raw.firstTop),
+        lineHeight: num(raw.lineHeight),
+        diff: num(raw.diff),
+        result: code(raw.result, ['first-line', 'not-first-line', 'unknown']) || 'unknown',
+        reason: typeof raw.reason === 'string' && /^[a-z][a-z0-9-]*$/.test(raw.reason) ? raw.reason : null,
+        rectSource: typeof raw.rectSource === 'string' && /^[a-z][a-z0-9-]*$/.test(raw.rectSource)
+          ? raw.rectSource : null,
+        rectIndex: typeof raw.rectIndex === 'number' && isFinite(raw.rectIndex) ? raw.rectIndex : null,
+        cursorRectHeight: num(raw.cursorRectHeight)
+      };
+    }
+
     function sanitizeListContinuationFailure(raw) {
       if (!raw || typeof raw !== 'object') return null;
       const num = (v) => (typeof v === 'number' && isFinite(v) ? v : null);
@@ -1116,7 +1136,8 @@
         composerDetected: typeof snap.composerDetected === 'boolean' ? snap.composerDetected : !!snap.hasComposer,
         listContinuationAutoDisabled: typeof snap.listContinuationAutoDisabled === 'boolean'
           ? snap.listContinuationAutoDisabled : null,
-        listContinuationFailure: sanitizeListContinuationFailure(snap.listContinuationFailure)
+        listContinuationFailure: sanitizeListContinuationFailure(snap.listContinuationFailure),
+        displayLineCheck: sanitizeDisplayLineCheck(snap.displayLineCheck)
       };
       noteGeneration(tabId, pushGeneration.generation);
 
@@ -2299,7 +2320,8 @@
               snapshotAt: meta ? meta.at : (memory.tabSnapshotAt[tabId] || null),
               composerDetected: meta ? meta.composerDetected : null,
               listContinuationAutoDisabled: meta ? meta.listContinuationAutoDisabled : null,
-              listContinuationFailure: meta ? (meta.listContinuationFailure || null) : null
+              listContinuationFailure: meta ? (meta.listContinuationFailure || null) : null,
+              displayLineCheck: meta ? (meta.displayLineCheck || null) : null
             };
           });
         })(),
