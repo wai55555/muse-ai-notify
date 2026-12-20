@@ -146,10 +146,10 @@
         }, timeoutMs || 2000);
         try {
           chromeApi.tabs.sendMessage(tabId, message, (response) => {
+            const lastError = chromeApi.runtime && chromeApi.runtime.lastError;
             if (settled) return;
             settled = true;
             clearTimeout(timer);
-            const lastError = chromeApi.runtime && chromeApi.runtime.lastError;
             if (lastError) {
               resolve(null);
               return;
@@ -1751,13 +1751,14 @@
       }
 
       const collected = [];
+      const pingTimeoutMs = (cfg.driving && cfg.driving.pingTimeoutMs) || 2000;
       for (const tab of tabs) {
         // D-2: discarded tabs are not reloaded; skip them and surface the state.
         if (tab.discarded) {
           setHealth(tab.id, HEALTH_CODE.TAB_GONE, 'discarded');
           continue;
         }
-        let response = await tabSend(tab.id, { type: MSG.PING }, 2000);
+        let response = await tabSend(tab.id, { type: MSG.PING }, pingTimeoutMs);
         if (!response || !response.snapshot) {
           const failures = (memory.tabFailures[tab.id] || 0) + 1;
           memory.tabFailures[tab.id] = failures;
@@ -1765,7 +1766,7 @@
             const injected = await reinjectContentScript(tab.id);
             if (injected) {
               await new Promise((resolve) => setTimeout(resolve, cfg.driving.reinjectSettleMs || 400));
-              response = await tabSend(tab.id, { type: MSG.PING }, 2000);
+              response = await tabSend(tab.id, { type: MSG.PING }, pingTimeoutMs);
             }
           }
           if (!response || !response.snapshot) {

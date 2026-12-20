@@ -104,3 +104,30 @@ test('synthesizes presets with Web Audio and ships no audio files (REQ-6.4 / U-1
   const sounds = fs.existsSync(path.join(root, 'sounds'));
   assert.equal(sounds, false);
 });
+
+test('a late sendMessage callback after timeout still reads runtime.lastError', async () => {
+  const fake = createFakeChrome({});
+  let lateCallback = null;
+  fake.chrome.runtime.sendMessage = (message, callback) => {
+    lateCallback = callback;
+    return undefined;
+  };
+  let reads = 0;
+  let lastErrorValue = null;
+  Object.defineProperty(fake.chrome.runtime, 'lastError', {
+    configurable: true,
+    get() { reads += 1; return lastErrorValue; }
+  });
+  const sandbox = createSandbox({ files: AUDIO_FILES, chrome: fake.chrome });
+  const config = sandbox.Muse.config;
+  config.audio.startConfirmTimeoutMs = 10;
+  const player = sandbox.Muse.audio.createPlayer({ chrome: fake.chrome, config, now: () => 5000 });
+  const result = await player.play({ soundId: 'preset:soft-chime', volume: 0.7, kind: 'reply' });
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'offscreen-timeout');
+  assert.equal(typeof lateCallback, 'function');
+  const before = reads;
+  lastErrorValue = { message: 'Could not establish connection. Receiving end does not exist.' };
+  lateCallback(undefined);
+  assert.ok(reads > before, 'lastError is read even after the timeout already settled');
+});

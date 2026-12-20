@@ -1630,3 +1630,35 @@ test('records a snapshot processing failure without stopping the message path', 
   assert.equal(ctx.core.memory.snapshotErrors[0].tabId, 1);
   assert.equal(ctx.core.memory.snapshotErrors[0].length, 'snapshot failure'.length);
 });
+
+test('a late tabs.sendMessage callback after timeout still reads runtime.lastError', async () => {
+  const ctx = setup({
+    config: { driving: { pingTimeoutMs: 15, reinjectAfterFailures: 5 } }
+  });
+  const original = ctx.fake.chrome.tabs.sendMessage;
+  let pingCallback = null;
+  ctx.fake.chrome.tabs.sendMessage = (tabId, message, callback) => {
+    if (message && message.type === 'ping') {
+      pingCallback = callback;
+      return undefined;
+    }
+    return original(tabId, message, callback);
+  };
+  let reads = 0;
+  let lastErrorValue = null;
+  Object.defineProperty(ctx.fake.chrome.runtime, 'lastError', {
+    configurable: true,
+    get() { reads += 1; return lastErrorValue; }
+  });
+  const startedAt = Date.now();
+  await ctx.scan();
+  assert.ok(Date.now() - startedAt >= 10, 'the ping timeout elapsed');
+  assert.equal(typeof pingCallback, 'function');
+  const before = reads;
+  lastErrorValue = { message: 'Could not establish connection. Receiving end does not exist.' };
+  pingCallback(undefined);
+  assert.ok(reads > before, 'lastError is read even after the timeout already settled');
+});
+
+/* Fix tests: orphan generation reinjection and diagnostics */
+
