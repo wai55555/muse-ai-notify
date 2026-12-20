@@ -53,6 +53,7 @@
       promptHistoryConversationId: null,
       promptHistoryBaseline: false,
       listContinuationEnabled: false,
+      listContinuationDisabled: false,
       promptNav: null,
       promptInserting: false
     };
@@ -1286,15 +1287,6 @@
             if (typeof el.setSelectionRange === 'function') el.setSelectionRange(at, at);
             else { el.selectionStart = at; el.selectionEnd = at; }
           } catch (err) { /* ignore */ }
-        } else {
-          const selection = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
-          const range = selection && selection.rangeCount ? selection.getRangeAt(0) : null;
-          if (selection && range && typeof range.cloneRange === 'function'
-            && typeof selection.removeAllRanges === 'function' && typeof selection.addRange === 'function') {
-            const cloned = range.cloneRange();
-            selection.removeAllRanges();
-            selection.addRange(cloned);
-          }
         }
         const ok = !!doc.execCommand('insertText', false, insertText);
         if (!ok) restoreSelection(el, saved);
@@ -1340,8 +1332,103 @@
       }
     }
 
+    function findTextPoint(el, targetOffset) {
+      let remaining = Math.max(0, typeof targetOffset === 'number' ? targetOffset : 0);
+      let last = null;
+      const walk = (node) => {
+        if (!node) return null;
+        if (node.nodeType === 3) {
+          const value = String(node.nodeValue || '');
+          last = { node, offset: value.length };
+          if (remaining <= value.length) return { node, offset: remaining };
+          remaining -= value.length;
+          return null;
+        }
+        if (node.nodeType !== 1) return null;
+        if ((node.tagName || '') === 'BR') {
+          if (remaining === 0 && node.parentElement) {
+            const siblings = node.parentElement.childNodes || [];
+            const idx = siblings.indexOf(node);
+            if (idx >= 0) return { node: node.parentElement, offset: idx };
+          }
+          if (remaining > 0) remaining -= 1;
+          return null;
+        }
+        const children = node.childNodes || node.children || [];
+        for (let i = 0; i < children.length; i += 1) {
+          const found = walk(children[i]);
+          if (found) return found;
+        }
+        return null;
+      };
+      const point = walk(el);
+      if (point) return point;
+      return last || { node: el, offset: 0 };
+    }
+
+    function placeCaretAtOffset(el, offset) {
+      const tag = el.tagName || '';
+      if (tag === 'TEXTAREA' || tag === 'INPUT') {
+        const len = String(el.value == null ? '' : el.value).length;
+        const at = Math.max(0, Math.min(typeof offset === 'number' ? offset : 0, len));
+        try {
+          if (typeof el.setSelectionRange === 'function') el.setSelectionRange(at, at);
+          else { el.selectionStart = at; el.selectionEnd = at; }
+          return true;
+        } catch (err) {
+          return false;
+        }
+      }
+      try {
+        const selection = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
+        const range = doc && typeof doc.createRange === 'function' ? doc.createRange() : null;
+        if (!selection || !range) return false;
+        const point = findTextPoint(el, offset);
+        if (typeof range.setStart === 'function') {
+          range.setStart(point.node, point.offset);
+          if (typeof range.collapse === 'function') range.collapse(true);
+        } else {
+          return false;
+        }
+        if (typeof selection.removeAllRanges === 'function' && typeof selection.addRange === 'function') {
+          selection.removeAllRanges();
+          selection.addRange(range);
+          return true;
+        }
+      } catch (err) { /* ignore */ }
+      return false;
+    }
+
+    function restoreListDraft(el, draftText, caret) {
+      let restored = false;
+      try { restored = setEditableText(el, draftText); } catch (err) { restored = false; }
+      if (!restored) {
+        try {
+          const tag = el.tagName || '';
+          if (tag === 'TEXTAREA' || tag === 'INPUT') el.value = draftText;
+          else el.textContent = draftText;
+          dispatchPromptInput(el, draftText);
+          restored = normalizeEditableText(readEditableText(el)) === normalizeEditableText(draftText);
+        } catch (err) { restored = false; }
+      }
+      placeCaretAtOffset(el, caret);
+      return restored;
+    }
+
+    function listContinuationExpectedText(info, plan) {
+      if (!plan) return info.text;
+      if (plan.type === 'continue') {
+        return info.text.slice(0, info.caret) + plan.insert + info.text.slice(info.caret);
+      }
+      if (plan.type === 'exit') {
+        const from = info.caret - plan.deleteBefore;
+        return info.text.slice(0, from) + info.text.slice(info.caret);
+      }
+      return info.text;
+    }
+
     function onListContinuationKeyDown(event) {
-      if (!runtime.listContinuationEnabled) return false;
+      if (!runtime.listContinuationEnabled || runtime.listContinuationDisabled) return false;
       if (!event || event.key !== 'Enter' || !event.shiftKey) return false;
       if (event.ctrlKey || event.metaKey || event.altKey) return false;
       if (event.isComposing || event.keyCode === 229) return false;
@@ -1355,13 +1442,26 @@
         ? Muse.listContinuation.planListContinuation(info.text, info.caret)
         : null;
       if (!plan) return false;
+      const draftText = readEditableText(editable);
+      const expected = listContinuationExpectedText(info, plan);
       let ok = false;
       if (plan.type === 'continue') {
         ok = execInsertAtCaret(editable, plan.insert);
       } else if (plan.type === 'exit') {
         ok = execDeleteBefore(editable, info.caret, plan.deleteBefore);
       }
-      if (!ok) return false;
+      const actual = readEditableText(editable);
+      const matched = ok && normalizeEditableText(actual) === normalizeEditableText(expected);
+      if (!matched) {
+        const unchanged = normalizeEditableText(actual) === normalizeEditableText(draftText);
+        if (ok || !unchanged) {
+          restoreListDraft(editable, draftText, info.caret);
+          runtime.listContinuationDisabled = true;
+        } else {
+          placeCaretAtOffset(editable, info.caret);
+        }
+        return false;
+      }
       preventPromptEvent(event);
       return true;
     }

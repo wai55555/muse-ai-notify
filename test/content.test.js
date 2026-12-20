@@ -1060,7 +1060,17 @@ test('list continuation keeps projection intact for element containers and block
     removeAllRanges() {},
     addRange() {}
   });
-  doc.execCommand = (command, ui, value) => command === 'insertText' ? true : false;
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    if (caret.startContainer === editable) {
+      const children = editable.childNodes;
+      const beforeText = children.slice(0, caret.startOffset).map((child) => child.textContent).join('');
+      const afterText = children.slice(caret.startOffset).map((child) => child.textContent).join('');
+      editable.textContent = beforeText + value + afterText;
+      return true;
+    }
+    return false;
+  };
 
   assert.equal(ctx.runtime.onListContinuationKeyDown(shiftEnter(editable)), true,
     'an element-container caret with content after it still resolves');
@@ -1100,3 +1110,76 @@ test('list continuation refuses to delete when the range cannot be extended', ()
   assert.equal(deletes, 0, 'delete is not issued when the marker range was not selected');
   assert.equal(editable.textContent, '- ');
 });
+/* Fix tests: list continuation read-back restore */
+
+test('list continuation restores the draft on a read-back mismatch and does not fire again', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  let disappear = true;
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    if (disappear) {
+      disappear = false;
+      area.value = '';
+      area.selectionStart = 0;
+      area.selectionEnd = 0;
+      return true;
+    }
+    const start = area.selectionStart;
+    const end = area.selectionEnd;
+    area.value = area.value.slice(0, start) + value + area.value.slice(end);
+    area.selectionStart = area.selectionEnd = start + value.length;
+    return true;
+  };
+
+  const event = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), false);
+  assert.equal(event.defaultPrevented, false, 'the key is handed back as a normal newline');
+  assert.equal(area.value, '- item', 'the full draft is restored after an empty read-back');
+  assert.equal(area.selectionStart, 6);
+  assert.equal(area.selectionEnd, 6);
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true, 'the tab disables continuation until reload');
+
+  const again = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(again), false);
+  assert.equal(again.defaultPrevented, false);
+  assert.equal(area.value, '- item', 'the same key does not loop or truncate the restored draft');
+});
+
+test('list continuation exit restores the draft on a read-back mismatch', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item\n- ');
+  let cleared = false;
+  doc.execCommand = (command, ui, value) => {
+    if (command === 'delete') {
+      if (!cleared) {
+        cleared = true;
+        area.value = '';
+        area.selectionStart = 0;
+        area.selectionEnd = 0;
+        return true;
+      }
+    }
+    if (command === 'insertText') {
+      const start = area.selectionStart;
+      const end = area.selectionEnd;
+      area.value = area.value.slice(0, start) + value + area.value.slice(end);
+      area.selectionStart = area.selectionEnd = start + value.length;
+      return true;
+    }
+    return false;
+  };
+
+  const event = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), false);
+  assert.equal(event.defaultPrevented, false);
+  assert.equal(area.value, '- item\n- ', 'the exit path also restores the whole draft');
+  assert.equal(area.selectionStart, 9);
+  assert.equal(area.selectionEnd, 9);
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+});
+
