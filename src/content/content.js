@@ -52,6 +52,7 @@
       promptHistoryIds: {},
       promptHistoryConversationId: null,
       promptHistoryBaseline: false,
+      promptHistoryUserKeys: null,
       listContinuationEnabled: false,
       listContinuationDisabled: false,
       promptNav: null,
@@ -703,6 +704,7 @@
       runtime.promptHistoryConversationId = conversationId || null;
       runtime.promptNav = null;
       runtime.promptDraftStash = null;
+      runtime.promptHistoryUserKeys = null;
       runtime.promptInserting = false;
     }
 
@@ -718,7 +720,7 @@
       if (!runtime.promptNav) return;
       const draft = runtime.promptNav.draft;
       let current = null;
-      const target = editable || runtime.promptNav.editable;
+      const target = runtime.promptNav.editable || editable;
       if (target) {
         try { current = readEditableText(target); } catch (err) { current = null; }
       }
@@ -733,11 +735,11 @@
       const was = runtime.promptHistoryEnabled === true;
       runtime.promptHistoryEnabled = next;
       if (!next) {
-        exitPromptNav();
-        runtime.promptDraftStash = null;
+        if (runtime.promptNav) exitPromptNavPreservingDraft(runtime.promptNav.editable);
         runtime.promptHistoryEntries = [];
         runtime.promptHistoryIds = {};
         runtime.promptHistoryBaseline = true;
+        runtime.promptHistoryUserKeys = null;
         try {
           const items = dom.collectMessages(doc, sel).items || [];
           items.forEach((item, index) => {
@@ -818,15 +820,28 @@
       }
       const entries = runtime.promptHistoryEntries;
       const findEntry = (id) => entries.find((entry) => entry.id === id) || null;
+      const currentUserKeys = [];
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        if (!item || item.role !== 'user') continue;
+        currentUserKeys.push(String(item.id || ('idx-' + i)) + '|' + String(item.text || ''));
+      }
+      let sendDetected = false;
+      const previousUserKeys = runtime.promptHistoryUserKeys;
+      if (Array.isArray(previousUserKeys) && currentUserKeys.length > previousUserKeys.length) {
+        sendDetected = true;
+        for (let i = 0; i < previousUserKeys.length; i += 1) {
+          if (currentUserKeys[i] !== previousUserKeys[i]) { sendDetected = false; break; }
+        }
+      }
+      runtime.promptHistoryUserKeys = currentUserKeys;
       let added = false;
-      let sawNewUser = false;
       for (let i = 0; i < items.length; i += 1) {
         const item = items[i];
         if (!item || item.role !== 'user') continue;
         const id = String(item.id || ('idx-' + i));
         if (runtime.promptHistoryIds[id]) continue;
         runtime.promptHistoryIds[id] = true;
-        sawNewUser = true;
         const text = cleanPromptHistoryText(item.text);
         if (!text) continue;
         let insertAt = entries.length;
@@ -849,7 +864,7 @@
         entries.splice(insertAt, 0, { id, text });
         added = true;
       }
-      if (sawNewUser) {
+      if (sendDetected) {
         clearPromptDraftStash();
         if (runtime.promptNav) {
           const navEditable = runtime.promptNav.editable;
@@ -939,6 +954,17 @@
 
     function normalizeEditableText(text) {
       return String(text || '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ').replace(/\n+$/g, '');
+    }
+
+    function normalizeForComparison(text) {
+      return String(text || '')
+        .replace(/\r\n?/g, '\n')
+        .replace(/\u00a0/g, ' ')
+        .split('\n')
+        .map((line) => line.replace(/[ \t\u3000]+$/g, ''))
+        .join('\n')
+        .replace(/\n{2,}/g, '\n')
+        .replace(/\n+$/g, '');
     }
 
     function hasComposerAttachments(root) {
@@ -1154,6 +1180,7 @@
         }
       } catch (err) { /* try fallback */ }
       try {
+        if (typeof el.scrollTop === 'number' && el.scrollTop > 0) return null;
         if (typeof el.getBoundingClientRect !== 'function') return null;
         const box = el.getBoundingClientRect();
         if (!box || typeof box.top !== 'number' || !isFinite(box.top)) return null;
@@ -1176,6 +1203,7 @@
       if (lineHeight === null) return false;
       const diff = caretTop - firstTop;
       if (!isFinite(diff)) return false;
+      if (diff < -lineHeight * 0.5) return false;
       try {
         if (typeof el.getBoundingClientRect === 'function') {
           const box = el.getBoundingClientRect();
@@ -1301,10 +1329,6 @@
       const found = findComposerEditable(event && event.target);
       if (runtime.promptNav) {
         if (found) exitPromptNavPreservingDraft(found.editable);
-        return;
-      }
-      if (runtime.promptDraftStash !== null && runtime.promptDraftStash !== undefined && found) {
-        if (readEditableText(found.editable).length === 0) clearPromptDraftStash();
       }
     }
 
@@ -1488,8 +1512,23 @@
     }
 
     function findTextPoint(el, targetOffset) {
+      const blockTags = ['DIV', 'P', 'LI', 'TR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'PRE'];
       let remaining = Math.max(0, typeof targetOffset === 'number' ? targetOffset : 0);
       let last = null;
+      let started = false;
+      let lastChar = '';
+      const pointBeforeNode = (node) => {
+        const parent = node.parentElement || el;
+        const siblings = parent.childNodes || parent.children || [];
+        const idx = siblings.indexOf(node);
+        return { node: parent, offset: idx >= 0 ? idx : 0 };
+      };
+      const pointAfterNode = (node) => {
+        const parent = node.parentElement || el;
+        const siblings = parent.childNodes || parent.children || [];
+        const idx = siblings.indexOf(node);
+        return { node: parent, offset: idx >= 0 ? idx + 1 : siblings.length };
+      };
       const walk = (node) => {
         if (!node) return null;
         if (node.nodeType === 3) {
@@ -1497,22 +1536,35 @@
           last = { node, offset: value.length };
           if (remaining <= value.length) return { node, offset: remaining };
           remaining -= value.length;
+          if (value.length > 0) {
+            started = true;
+            lastChar = value.charAt(value.length - 1);
+          }
           return null;
         }
         if (node.nodeType !== 1) return null;
         if ((node.tagName || '') === 'BR') {
-          if (remaining === 0 && node.parentElement) {
-            const siblings = node.parentElement.childNodes || [];
-            const idx = siblings.indexOf(node);
-            if (idx >= 0) return { node: node.parentElement, offset: idx };
-          }
-          if (remaining > 0) remaining -= 1;
+          if (remaining === 0) return pointBeforeNode(node);
+          remaining -= 1;
+          started = true;
+          lastChar = '\n';
           return null;
+        }
+        const isBlock = node !== el && blockTags.indexOf(node.tagName || '') !== -1;
+        if (isBlock && started && lastChar !== '\n') {
+          if (remaining === 0) return pointBeforeNode(node);
+          remaining -= 1;
+          lastChar = '\n';
         }
         const children = node.childNodes || node.children || [];
         for (let i = 0; i < children.length; i += 1) {
           const found = walk(children[i]);
           if (found) return found;
+        }
+        if (isBlock && started && lastChar !== '\n') {
+          if (remaining === 0) return pointAfterNode(node);
+          remaining -= 1;
+          lastChar = '\n';
         }
         return null;
       };
@@ -1563,10 +1615,10 @@
           if (tag === 'TEXTAREA' || tag === 'INPUT') el.value = draftText;
           else el.textContent = draftText;
           dispatchPromptInput(el, draftText);
-          restored = normalizeEditableText(readEditableText(el)) === normalizeEditableText(draftText);
+          restored = normalizeForComparison(readEditableText(el)) === normalizeForComparison(draftText);
         } catch (err) { restored = false; }
       }
-      placeCaretAtOffset(el, caret);
+      if (restored) placeCaretAtOffset(el, caret);
       return restored;
     }
 
@@ -1606,14 +1658,15 @@
         ok = execDeleteBefore(editable, info.caret, plan.deleteBefore);
       }
       const actual = readEditableText(editable);
-      const matched = ok && normalizeEditableText(actual) === normalizeEditableText(expected);
+      const matched = ok && normalizeForComparison(actual) === normalizeForComparison(expected);
       if (!matched) {
-        const unchanged = normalizeEditableText(actual) === normalizeEditableText(draftText);
-        if (ok || !unchanged) {
-          restoreListDraft(editable, draftText, info.caret);
-          runtime.listContinuationDisabled = true;
-        } else {
-          placeCaretAtOffset(editable, info.caret);
+        const unchanged = normalizeForComparison(actual) === normalizeForComparison(draftText);
+        runtime.listContinuationDisabled = true;
+        if (unchanged) return false;
+        const restored = restoreListDraft(editable, draftText, info.caret);
+        if (!restored) {
+          preventPromptEvent(event);
+          return true;
         }
         return false;
       }

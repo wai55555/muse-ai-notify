@@ -1255,8 +1255,10 @@ function setupDisplayLineCase(options) {
     : options.style;
   ctx.fakeWindow.getComputedStyle = () => style;
   editable.getBoundingClientRect = () => options.box || { top: 10, height: 100, width: 300 };
+  editable.scrollTop = options.scrollTop || 0;
   let cursorCalls = 0;
   let firstCalls = 0;
+  const collapseCalls = [];
   const cursorRange = {
     startContainer: editable.childNodes[0] || editable,
     startOffset: 0,
@@ -1279,7 +1281,7 @@ function setupDisplayLineCase(options) {
   });
   doc.createRange = () => ({
     selectNodeContents() {},
-    collapse() {},
+    collapse(toEnd) { collapseCalls.push(toEnd); },
     setStart() {},
     getClientRects() {
       firstCalls += 1;
@@ -1298,7 +1300,7 @@ function setupDisplayLineCase(options) {
   return {
     ctx,
     editable,
-    calls: () => ({ cursorCalls, firstCalls })
+    calls: () => ({ cursorCalls, firstCalls, collapseCalls })
   };
 }
 
@@ -1315,7 +1317,11 @@ test('display first line detection follows the rect table', () => {
     { name: 'abnormal diff beyond box height', text: 'wrapped line', cursorTop: 200, firstTop: 10, box: { top: 10, height: 40, width: 300 }, expect: false },
     { name: 'computed style unavailable', text: 'wrapped line', cursorTop: 10, firstTop: 10, style: null, expect: false },
     { name: 'normal line-height fallback', text: 'wrapped line', cursorTop: 10, firstTop: 10, style: { lineHeight: 'normal', fontSize: '20px', paddingTop: '0px' }, expect: true },
-    { name: 'first-line top fallback to box and padding', text: 'wrapped line', cursorTop: 12, firstRects: [], box: { top: 10, height: 100, width: 300 }, style: { lineHeight: '20px', fontSize: '16px', paddingTop: '2px' }, expect: true }
+    { name: 'first-line top fallback to box and padding', text: 'wrapped line', cursorTop: 12, firstRects: [], box: { top: 10, height: 100, width: 300 }, style: { lineHeight: '20px', fontSize: '16px', paddingTop: '2px' }, expect: true },
+    { name: 'scroll keeps first-line range path', text: 'wrapped line', scrollTop: 50, cursorTop: 10, firstTop: 10, expect: true },
+    { name: 'scroll disables box fallback', text: 'wrapped line', scrollTop: 50, cursorTop: 12, firstRects: [], box: { top: 10, height: 100, width: 300 }, style: { lineHeight: '20px', fontSize: '16px', paddingTop: '2px' }, expect: false },
+    { name: 'negative diff beyond half line', text: 'wrapped line', cursorTop: -20, firstTop: 10, expect: false },
+    { name: 'small negative diff within half line', text: 'wrapped line', cursorTop: 8, firstTop: 10, expect: true }
   ];
   for (const row of table) {
     const fixture = setupDisplayLineCase(row);
@@ -1330,8 +1336,9 @@ test('display first line detection follows the rect table', () => {
     }
     const calls = fixture.calls();
     assert.ok(calls.cursorCalls > 0, row.name + ': the caret rect path is exercised');
-    if (row.cursorTop !== undefined && row.firstTop !== undefined) {
+    if (row.cursorTop !== undefined && (row.firstTop !== undefined || row.firstRects !== undefined)) {
       assert.ok(calls.firstCalls > 0, row.name + ': the first-line rect path is exercised');
+      assert.equal(calls.collapseCalls[0], true, row.name + ': the start range collapses to the start');
     }
   }
 });
@@ -1420,7 +1427,7 @@ test('editing while browsing preserves the original draft and Esc restores it', 
 });
 
 test('browsing aborts by click, focusout, navigation keys and IME keep the draft in stash', async () => {
-  for (const route of ['click', 'focusout', 'Home', 'compositionstart']) {
+  for (const route of ['click', 'focusout', 'Home', 'End', 'PageUp', 'PageDown', 'compositionstart']) {
     const doc = twoEntryDoc();
     const ctx = loadContent(doc);
     ctx.runtime.start();
@@ -1431,8 +1438,8 @@ test('browsing aborts by click, focusout, navigation keys and IME keep the draft
 
     assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', area)), true, route + ': entry');
     assert.equal(area.value, 'beta', route + ': showing history');
-    if (route === 'Home') {
-      const event = keyEvent('Home', area);
+    if (['Home', 'End', 'PageUp', 'PageDown'].indexOf(route) !== -1) {
+      const event = keyEvent(route, area);
       assert.equal(ctx.runtime.onPromptHistoryKeyDown(event), false, route + ': nav key passes through');
     } else {
       area.dispatchEvent({ type: route, target: area, relatedTarget: null, preventDefault() {}, stopPropagation() {} });
@@ -1556,7 +1563,7 @@ test('conversation switch and prompt send clear the preserved stash', () => {
   assert.equal(ctx.runtime.runtime.promptNav, null);
 });
 
-test('send by an emptied input clears the stash; typing does not', () => {
+test('manually emptying the input keeps the stash and Esc restores it', () => {
   const doc = twoEntryDoc();
   const ctx = loadContent(doc);
   ctx.runtime.setPromptHistoryEnabled(true);
@@ -1573,7 +1580,50 @@ test('send by an emptied input clears the stash; typing does not', () => {
 
   area.value = '';
   ctx.runtime.onPromptHistoryInput({ target: area });
-  assert.equal(ctx.runtime.runtime.promptDraftStash, null, 'an emptied input clears the stash');
+  assert.equal(ctx.runtime.runtime.promptDraftStash, 'original draft', 'manual emptying does not clear the stash');
+
+  const esc = keyEvent('Escape', area);
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(esc), true);
+  assert.equal(area.value, 'original draft');
+  assert.equal(ctx.runtime.runtime.promptDraftStash, null);
+  assert.equal(esc.defaultPrevented, true);
+});
+
+test('prepending past user messages does not clear the stash', () => {
+  const doc = twoEntryDoc();
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const area = addHistoryArea(doc, 'original draft');
+  ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', area));
+  area.value = 'edited';
+  ctx.runtime.onPromptHistoryInput({ target: area });
+  assert.equal(ctx.runtime.runtime.promptDraftStash, 'original draft');
+
+  const older = userItem('u0', 'older prompt');
+  doc.log.insertBefore(older, doc.log.childNodes[0] || null);
+  ctx.runtime.snapshot();
+  assert.equal(ctx.runtime.runtime.promptDraftStash, 'original draft', 'prepended past item keeps the stash');
+  assert.equal(area.value, 'edited');
+});
+
+test('idx-shifted user items from delayed prepends do not clear the stash', () => {
+  const doc = buildMuseDom({ messages: [] });
+  const item = (text) => h('div', { 'data-message-item': 'true', 'data-message-role': 'user' }, [text]);
+  doc.log.appendChild(item('alpha'));
+  doc.log.appendChild(item('beta'));
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const area = addHistoryArea(doc, 'original draft');
+  ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', area));
+  area.value = 'edited';
+  ctx.runtime.onPromptHistoryInput({ target: area });
+  assert.equal(ctx.runtime.runtime.promptDraftStash, 'original draft');
+
+  doc.log.insertBefore(item('older'), doc.log.childNodes[0] || null);
+  ctx.runtime.snapshot();
+  assert.equal(ctx.runtime.runtime.promptDraftStash, 'original draft', 'shifted idx ids do not look like a send');
 });
 
 test('the stash is kept when the input equals the preserved draft and the contenteditable path also restores', () => {
@@ -1595,4 +1645,346 @@ test('the stash is kept when the input equals the preserved draft and the conten
   assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('Escape', editable)), true);
   assert.equal(editable.textContent, 'original draft');
   assert.equal(ctx.runtime.runtime.promptDraftStash, null);
+});
+
+/* Fix tests: list continuation read-back edge cases */
+
+test('unchanged read-back disables continuation without a full restore', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  let inserts = 0;
+  doc.execCommand = (command) => {
+    if (command !== 'insertText') return false;
+    inserts += 1;
+    return true; // swallow the edit without changing the text
+  };
+
+  const event = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), false);
+  assert.equal(event.defaultPrevented, false);
+  assert.equal(area.value, '- item');
+  assert.equal(area.selectionStart, 6);
+  assert.equal(area.selectionEnd, 6);
+  assert.equal(inserts, 1, 'no whole-text restore is attempted on an unchanged draft');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+});
+
+test('failed draft restoration prevents the default newline', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  let backing = '- item';
+  let allowWrite = false;
+  Object.defineProperty(area, 'value', {
+    configurable: true,
+    get() { return backing; },
+    set(next) { if (allowWrite) backing = String(next); }
+  });
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    if (value === '\n- ') {
+      allowWrite = true;
+      area.value = '';
+      allowWrite = false;
+      return true;
+    }
+    return false; // restore path fails
+  };
+
+  const event = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+  assert.equal(event.defaultPrevented, true, 'the default newline is blocked when restoration fails');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+});
+
+test('read-back comparison absorbs paragraph newlines and line-end whitespace', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const composer = doc.querySelector('[data-hatch-composer-root]');
+  const editable = h('div', { contenteditable: 'true' }, ['- item']);
+  composer.appendChild(editable);
+  const textNode = editable.childNodes[0];
+  let display = '- item';
+  Object.defineProperty(editable, 'innerText', {
+    configurable: true,
+    get() { return display; },
+    set(next) { display = String(next); }
+  });
+  const range = { startContainer: textNode, startOffset: 6, collapsed: true, cloneRange() { return this; }, toString() { return ''; } };
+  ctx.fakeWindow.getSelection = () => ({
+    rangeCount: 1,
+    isCollapsed: true,
+    getRangeAt: () => range,
+    removeAllRanges() {},
+    addRange() {}
+  });
+  let inserts = 0;
+  doc.execCommand = (command) => {
+    if (command !== 'insertText') return false;
+    inserts += 1;
+    display = '- item\n\n-';
+    return true;
+  };
+
+  const event = shiftEnter(editable);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(inserts, 1);
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+});
+
+test('read-back comparison still rejects a real content difference', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  let inserts = 0;
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    inserts += 1;
+    if (inserts === 1) {
+      area.value = '- item\n- other';
+      return true;
+    }
+    const start = area.selectionStart;
+    const end = area.selectionEnd;
+    area.value = area.value.slice(0, start) + value + area.value.slice(end);
+    area.selectionStart = area.selectionEnd = start + value.length;
+    return true;
+  };
+
+  const event = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), false);
+  assert.equal(event.defaultPrevented, false);
+  assert.equal(area.value, '- item', 'the real difference is treated as a mismatch and restored');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+});
+
+test('restoration returns the caret to the right point across contenteditable blocks', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const composer = doc.querySelector('[data-hatch-composer-root]');
+  const editable = h('div', { contenteditable: 'true' }, [
+    h('div', {}, ['- first']),
+    h('div', {}, ['- xy'])
+  ]);
+  composer.appendChild(editable);
+  const secondText = editable.children[1].childNodes[0];
+  let currentRange = { startContainer: secondText, startOffset: 2, collapsed: true, cloneRange() { return this; }, toString() { return ''; } };
+  const selection = {
+    get rangeCount() { return 1; },
+    getRangeAt: () => currentRange,
+    isCollapsed: true,
+    removeAllRanges() {},
+    addRange(range) { currentRange = range; }
+  };
+  ctx.fakeWindow.getSelection = () => selection;
+  doc.createRange = () => {
+    const range = {
+      startContainer: null,
+      startOffset: 0,
+      collapsed: true,
+      selectNodeContents(el) { this.startContainer = el; this.startOffset = 0; },
+      collapse() {},
+      setStart(node, offset) { this.startContainer = node; this.startOffset = offset; },
+      setEnd() {},
+      cloneRange() { return Object.assign({}, this); },
+      toString() { return ''; }
+    };
+    return range;
+  };
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    editable.textContent = '';
+    if (value === '\n- ') return true;
+    for (const line of String(value).split('\n')) {
+      const block = doc.createElement('div');
+      block.appendChild(doc.createTextNode(line));
+      editable.appendChild(block);
+    }
+    return true;
+  };
+
+  const event = shiftEnter(editable);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), false);
+  assert.equal(event.defaultPrevented, false);
+  assert.equal(editable.children.length, 2);
+  const restoredSecondText = editable.children[1].childNodes[0];
+  assert.equal(restoredSecondText.nodeValue, '- xy');
+  assert.equal(currentRange.startContainer, restoredSecondText, 'caret lands in the second block');
+  assert.equal(currentRange.startOffset, 2, 'caret offset counts the block newline');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+});
+
+test('contenteditable mismatch and empty read-back restore the draft', () => {
+  for (const corrupted of ['', 'corrupted']) {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc);
+    ctx.runtime.setListContinuationEnabled(true);
+    const composer = doc.querySelector('[data-hatch-composer-root]');
+    const editable = h('div', { contenteditable: 'true' }, ['- item']);
+    composer.appendChild(editable);
+    const textNode = editable.childNodes[0];
+    let currentRange = { startContainer: textNode, startOffset: 6, collapsed: true, cloneRange() { return this; }, toString() { return ''; } };
+    const selection = {
+      get rangeCount() { return 1; },
+      getRangeAt: () => currentRange,
+      isCollapsed: true,
+      removeAllRanges() {},
+      addRange(range) { currentRange = range; }
+    };
+    ctx.fakeWindow.getSelection = () => selection;
+    doc.createRange = () => ({
+      startContainer: null,
+      startOffset: 0,
+      collapsed: true,
+      selectNodeContents(el) { this.startContainer = el; this.startOffset = 0; },
+      collapse() {},
+      setStart(node, offset) { this.startContainer = node; this.startOffset = offset; },
+      cloneRange() { return this; },
+      toString() { return ''; }
+    });
+    let inserts = 0;
+    doc.execCommand = (command, ui, value) => {
+      if (command !== 'insertText') return false;
+      inserts += 1;
+      if (inserts === 1) {
+        textNode.nodeValue = corrupted;
+        return true;
+      }
+      textNode.nodeValue = value;
+      return true;
+    };
+
+    const event = shiftEnter(editable);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(event), false, corrupted + ': passes through after restore');
+    assert.equal(event.defaultPrevented, false, corrupted + ': normal newline is allowed after restore');
+    assert.equal(editable.textContent, '- item', corrupted + ': draft restored');
+    assert.equal(currentRange.startContainer, textNode, corrupted + ': caret returns to the text node');
+    assert.equal(currentRange.startOffset, 6, corrupted + ': caret offset restored');
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, true, corrupted + ': tab disabled');
+  }
+});
+
+test('contenteditable restoration failure prevents the default newline', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const composer = doc.querySelector('[data-hatch-composer-root]');
+  const editable = h('div', { contenteditable: 'true' }, ['- item']);
+  composer.appendChild(editable);
+  const textNode = editable.childNodes[0];
+  let display = '- item';
+  Object.defineProperty(editable, 'innerText', {
+    configurable: true,
+    get() { return display; },
+    set() {}
+  });
+  const range = { startContainer: textNode, startOffset: 6, collapsed: true, cloneRange() { return this; }, toString() { return ''; } };
+  ctx.fakeWindow.getSelection = () => ({
+    rangeCount: 1,
+    isCollapsed: true,
+    getRangeAt: () => range,
+    removeAllRanges() {},
+    addRange() {}
+  });
+  doc.createRange = () => ({
+    selectNodeContents() {},
+    collapse() {},
+    setStart() {},
+    cloneRange() { return this; },
+    toString() { return ''; }
+  });
+  let inserts = 0;
+  doc.execCommand = (command) => {
+    if (command !== 'insertText') return false;
+    inserts += 1;
+    if (inserts === 1) {
+      display = '';
+      return true;
+    }
+    return false;
+  };
+
+  const event = shiftEnter(editable);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+});
+
+/* Fix tests: prompt history stash disable and re-entry coverage */
+
+test('disabling prompt history preserves the browsing draft for a later Esc restore', () => {
+  const doc = twoEntryDoc();
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const area = addHistoryArea(doc, 'original draft');
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', area)), true);
+  assert.equal(area.value, 'beta');
+
+  ctx.runtime.setPromptHistoryEnabled(false);
+  assert.equal(ctx.runtime.runtime.promptNav, null);
+  assert.equal(ctx.runtime.runtime.promptDraftStash, 'original draft');
+  assert.equal(area.value, 'beta');
+
+  ctx.runtime.setPromptHistoryEnabled(true);
+  assert.equal(ctx.runtime.runtime.promptDraftStash, 'original draft');
+  const esc = keyEvent('Escape', area);
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(esc), true);
+  assert.equal(area.value, 'original draft');
+  assert.equal(ctx.runtime.runtime.promptDraftStash, null);
+  assert.equal(esc.defaultPrevented, true);
+});
+
+test('browsing abort compares against the browsing editable rather than another editable', () => {
+  const doc = twoEntryDoc();
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const area = addHistoryArea(doc, 'original draft');
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', area)), true);
+  const other = addHistoryArea(doc, 'original draft');
+  ctx.runtime.onPromptHistoryInput({ target: other });
+  assert.equal(ctx.runtime.runtime.promptNav, null);
+  assert.equal(ctx.runtime.runtime.promptDraftStash, 'original draft');
+});
+
+test('re-entry with a stash restores on Esc, including when the current input equals the stash', () => {
+  for (const current of ['edited', 'original draft']) {
+    const doc = twoEntryDoc();
+    const ctx = loadContent(doc);
+    ctx.runtime.setPromptHistoryEnabled(true);
+    ctx.runtime.snapshot();
+    const area = addHistoryArea(doc, 'original draft');
+    assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', area)), true);
+    area.value = 'edited';
+    ctx.runtime.onPromptHistoryInput({ target: area });
+    assert.equal(ctx.runtime.runtime.promptDraftStash, 'original draft');
+
+    area.value = current;
+    area.selectionStart = 0;
+    area.selectionEnd = 0;
+    ctx.runtime.onPromptHistoryInput({ target: area });
+    assert.equal(ctx.runtime.runtime.promptDraftStash, 'original draft');
+
+    assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', area)), true, current + ': re-entry');
+    assert.equal(area.value, 'beta');
+    assert.equal(ctx.runtime.runtime.promptNav.draft, 'original draft');
+    if (current === 'original draft') {
+      assert.equal(ctx.runtime.runtime.promptDraftStash, null, 'duplicate stash is dropped on entry');
+    }
+
+    const esc = keyEvent('Escape', area);
+    assert.equal(ctx.runtime.onPromptHistoryKeyDown(esc), true, current + ': Esc restore');
+    assert.equal(area.value, 'original draft');
+    assert.equal(ctx.runtime.runtime.promptNav, null);
+    assert.equal(ctx.runtime.runtime.promptDraftStash, null);
+    assert.equal(esc.defaultPrevented, true);
+  }
 });
