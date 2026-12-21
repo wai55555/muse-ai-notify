@@ -5973,19 +5973,217 @@ test('Shift+Enter behavior table preserves lone empty markers and exits after li
     { input: '- a', expected: '- a\n- ' },
     { input: '1. a', expected: '1. a\n2. ' }
   ];
-  withFakeListTimers(() => {
+  withFakeListTimers((timers) => {
     for (const row of rows) {
       const doc = buildMuseDom({});
       const ctx = loadContent(doc);
       ctx.runtime.setListContinuationEnabled(true);
       const area = addTextarea(doc, row.input);
       stubTextareaExec(doc, area);
+      const beforeTimers = timers.length;
       const event = shiftEnter(area);
       assert.equal(ctx.runtime.onListContinuationKeyDown(event), true, row.input);
       assert.equal(event.defaultPrevented, true, row.input);
       assert.equal(area.value, row.expected, row.input);
       assert.equal(area.selectionStart, row.expected.length, row.input);
       assert.equal(area.selectionEnd, row.expected.length, row.input);
+      assert.equal(timers.length, beforeTimers + 1, row.input + ': checkpoint timer scheduled');
+      const attempt = ctx.runtime.runtime.listContinuationAttempt;
+      assert.equal(attempt.checkpoints[0].checkpoint, 'cp-sync', row.input);
+      assert.equal(attempt.checkpoints[0].result, 'cp-match', row.input);
     }
   });
+});
+
+/* Review fixes: lone empty marker newline path checkpoints and contenteditable */
+
+test('lone empty marker newline insertion does not record success when the host drops or skips it', () => {
+  const variants = [
+    { name: 'unchanged success', exec: (command, ui, value) => command === 'insertText' },
+    { name: 'dropped trailing newline', exec: (command, ui, value) => {
+      if (command !== 'insertText') return false;
+      area.value = String(value).replace(/\n+$/g, '');
+      area.selectionStart = area.selectionEnd = area.value.length;
+      return true;
+    } }
+  ];
+  for (const row of variants) {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc);
+    ctx.runtime.setListContinuationEnabled(true);
+    const area = addTextarea(doc, '- ');
+    area.selectionStart = area.selectionEnd = 2;
+    doc.execCommand = row.exec;
+    const event = shiftEnter(area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(event), false, row.name);
+    assert.equal(event.defaultPrevented, false, row.name);
+    assert.equal(area.value, '- ', row.name);
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, true, row.name);
+    const attempt = ctx.runtime.runtime.listContinuationAttempt;
+    assert.equal(attempt.sync, 'sync-mismatch', row.name);
+    assert.equal(attempt.reason, 'newline-unchanged', row.name);
+    assert.equal(attempt.checkpoints.length, 1, row.name);
+    assert.equal(attempt.checkpoints[0].result, 'cp-mismatch', row.name);
+    assert.equal(attempt.checkpoints[0].restored, false, row.name);
+    const failure = ctx.runtime.runtime.listContinuationFailure;
+    assert.equal(failure.path, 'list-continue', row.name);
+    assert.equal(failure.stage, 'sync-verify', row.name);
+    assert.equal(failure.reason, 'newline-unchanged', row.name);
+    assert.equal(failure.restored, false, row.name);
+    applyTextareaNewline(area);
+    assert.equal(area.value, '- \n', row.name + ': default newline supplies the result');
+  }
+});
+
+test('lone empty marker sync corruption falls back to the default newline after restoring the marker', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- ');
+  area.selectionStart = area.selectionEnd = 2;
+  let calls = 0;
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    calls += 1;
+    if (calls === 1) {
+      area.value = '- \n\n';
+      area.selectionStart = area.selectionEnd = area.value.length;
+      return true;
+    }
+    area.value = value;
+    area.selectionStart = area.selectionEnd = value.length;
+    return true;
+  };
+  const event = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), false);
+  assert.equal(event.defaultPrevented, false);
+  assert.equal(area.value, '- ');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+  const failure = ctx.runtime.runtime.listContinuationFailure;
+  assert.equal(failure.reason, 'newline-sync-restored');
+  assert.equal(failure.restored, true);
+  assert.equal(ctx.runtime.runtime.listContinuationAttempt.sync, 'sync-mismatch');
+  applyTextareaNewline(area);
+  assert.equal(area.value, '- \n');
+});
+
+test('lone empty marker async checkpoints detect dropped newline and delayed empty', () => {
+  for (const corrupted of ['', '- ']) {
+    withFakeListTimers((timers) => {
+      const doc = buildMuseDom({});
+      const ctx = loadContent(doc, { checkpointDelaysMs: [20, 40] });
+      ctx.runtime.setListContinuationEnabled(true);
+      const area = addTextarea(doc, '- ');
+      area.selectionStart = area.selectionEnd = 2;
+      stubTextareaExec(doc, area);
+      const event = shiftEnter(area);
+      assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+      assert.equal(event.defaultPrevented, true);
+      assert.equal(area.value, '- \n', 'initial newline insertion succeeds');
+      assert.equal(timers.length, 1);
+      area.value = corrupted;
+      area.selectionStart = area.selectionEnd = corrupted.length;
+      timers[0].fn();
+      assert.equal(area.value, '- \n', JSON.stringify(corrupted) + ': expected newline is restored');
+      assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+      const failure = ctx.runtime.runtime.listContinuationFailure;
+      assert.equal(failure.reason, 'checkpoint-restored-expected');
+      assert.equal(failure.restored, true);
+      const attempt = ctx.runtime.runtime.listContinuationAttempt;
+      assert.equal(attempt.checkpoints.length, 2);
+      assert.equal(attempt.checkpoints[1].result, corrupted === '' ? 'cp-empty' : 'cp-mismatch');
+      assert.equal(attempt.checkpoints[1].restored, true);
+      assert.equal(timers.length, 2);
+    });
+  }
+});
+
+test('lone empty marker repeated newline loss escalates to draft restore and auto-disable', () => {
+  withFakeListTimers((timers) => {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc, { checkpointDelaysMs: [20, 40] });
+    ctx.runtime.setListContinuationEnabled(true);
+    const area = addTextarea(doc, '- ');
+    area.selectionStart = area.selectionEnd = 2;
+    stubTextareaExec(doc, area);
+    const event = shiftEnter(area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+    assert.equal(area.value, '- \n');
+    const attempt = ctx.runtime.runtime.listContinuationAttempt;
+
+    area.value = '- ';
+    area.selectionStart = area.selectionEnd = 2;
+    timers[0].fn();
+    assert.equal(area.value, '- \n');
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+    assert.equal(attempt.checkpoints[1].restored, true);
+
+    area.value = '- ';
+    area.selectionStart = area.selectionEnd = 2;
+    timers[1].fn();
+    assert.equal(area.value, '- ', 'second loss restores the original draft marker');
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+    const failure = ctx.runtime.runtime.listContinuationFailure;
+    assert.equal(failure.reason, 'async-corrupt-restored');
+    assert.equal(failure.restored, true);
+    assert.equal(attempt.checkpoints.length, 3);
+    assert.equal(attempt.checkpoints[2].result, 'cp-mismatch');
+    assert.equal(attempt.checkpoints[2].restored, true);
+    assert.equal(attempt.autoDisabled, true);
+  });
+});
+
+test('contenteditable keeps a lone empty marker and inserts a newline', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const composer = doc.querySelector('[data-hatch-composer-root]');
+  const editable = h('div', { contenteditable: 'true' }, ['- ']);
+  composer.appendChild(editable);
+  const textNode = editable.childNodes[0];
+  let caretRange = {
+    startContainer: textNode,
+    startOffset: 2,
+    collapsed: true,
+    setStart(node, offset) { this.startContainer = node; this.startOffset = offset; this.collapsed = true; },
+    cloneRange() { return this; },
+    toString() { return ''; }
+  };
+  ctx.fakeWindow.getSelection = () => ({
+    rangeCount: 1,
+    isCollapsed: true,
+    getRangeAt: () => caretRange,
+    removeAllRanges() {},
+    addRange(range) { if (range) caretRange = range; },
+    modify() {}
+  });
+  doc.createRange = () => ({
+    startContainer: null,
+    startOffset: 0,
+    selectNodeContents() {},
+    collapse() {},
+    setStart(node, offset) { this.startContainer = node; this.startOffset = offset; },
+    cloneRange() { return this; },
+    toString() { return ''; }
+  });
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    textNode.nodeValue = value;
+    caretRange = {
+      startContainer: textNode,
+      startOffset: value.length,
+      collapsed: true,
+      setStart(node, offset) { this.startContainer = node; this.startOffset = offset; },
+      cloneRange() { return this; },
+      toString() { return ''; }
+    };
+    return true;
+  };
+  const event = shiftEnter(editable);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(editable.textContent, '- \n');
+  assert.equal(caretRange.startOffset, 3);
+  assert.equal(ctx.runtime.runtime.listContinuationAttempt.plan, 'plan-continue');
+  assert.equal(ctx.runtime.runtime.listContinuationAttempt.checkpoints[0].result, 'cp-match');
 });

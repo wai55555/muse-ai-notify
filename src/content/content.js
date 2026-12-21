@@ -2681,9 +2681,12 @@
       return false;
     }
 
-    function restoreListDraft(el, draftText, caret) {
+    function restoreListDraft(el, draftText, caret, strictNewline) {
       let restored = false;
       try { restored = setEditableText(el, draftText); } catch (err) { restored = false; }
+      if (restored && strictNewline) {
+        restored = normalizeLineState(readEditableText(el)) === normalizeLineState(draftText);
+      }
       if (!restored) {
         try {
           const tag = el.tagName || '';
@@ -2692,7 +2695,9 @@
           const previousInserting = runtime.promptInserting;
           runtime.promptInserting = true;
           try { dispatchPromptInput(el, draftText); } finally { runtime.promptInserting = previousInserting; }
-          restored = normalizeForComparison(readEditableText(el)) === normalizeForComparison(draftText);
+          restored = strictNewline
+            ? normalizeLineState(readEditableText(el)) === normalizeLineState(draftText)
+            : normalizeForComparison(readEditableText(el)) === normalizeForComparison(draftText);
         } catch (err) { restored = false; }
       }
       if (restored) placeCaretAtOffset(el, caret);
@@ -3109,6 +3114,9 @@
       const actual = readEditableText(state.editable);
       const actualNorm = normalizeForComparison(actual);
       const expectedNorm = normalizeForComparison(state.expectedFinal);
+      const newlineOnly = state.newlineOnly === true;
+      const actualCompare = newlineOnly ? normalizeLineState(actual) : actualNorm;
+      const expectedCompare = newlineOnly ? normalizeLineState(state.expectedFinal) : expectedNorm;
       const actualEmpty = isEmptyReadback(actual);
       const metrics = {
         editor: listEditorType(state.editable),
@@ -3117,14 +3125,16 @@
         originalLength: state.draftText.length,
         caret: currentCaretOffset(state.editable)
       };
-      const matchesExact = actualNorm === expectedNorm;
-      const prefixMatch = !!(expectedNorm && actualNorm.length > expectedNorm.length
-        && actualNorm.indexOf(expectedNorm) === 0);
+      const matchesExact = newlineOnly ? actualCompare === expectedCompare : actualNorm === expectedNorm;
+      const prefixMatch = !!(expectedCompare && actualCompare.length > expectedCompare.length
+        && actualCompare.indexOf(expectedCompare) === 0);
       const userEdited = editableUserSeq(state.editable) !== state.editableUserSeq;
       const edit = getListUserEdit(state.attemptId);
       const hasEdit = !!(userEdited && edit && edit.editable === state.editable);
-      const editNorm = hasEdit ? normalizeForComparison(edit.text) : null;
-      const editExplained = !!(hasEdit && editNorm === actualNorm);
+      const editNorm = hasEdit
+        ? (newlineOnly ? normalizeLineState(edit.text) : normalizeForComparison(edit.text))
+        : null;
+      const editExplained = !!(hasEdit && editNorm === actualCompare);
       const editSignal = prefixMatch ? 'edit-prefix' : (userEdited ? 'edit-input' : 'edit-none');
       let result;
       if (hasEdit && editExplained) result = 'cp-user-edit';
@@ -3155,7 +3165,7 @@
         if (record) updateListContinuationAttempt(record, Object.assign({}, metrics, fields));
       };
       if (editCorruption) {
-        const restored = restoreListDraft(state.editable, edit.text, edit.caret);
+        const restored = restoreListDraft(state.editable, edit.text, edit.caret, newlineOnly);
         const reason = restored ? 'async-user-edit-corrupt-restored' : 'async-user-edit-corrupt-restore-failed';
         entry.restored = restored;
         entry.reason = reason;
@@ -3183,7 +3193,7 @@
       const nextIndex = index + 1;
       const isLastCheckpoint = nextIndex >= delays.length;
       if (corruption && state.expectedRestoreAttempted) {
-        const restored = restoreListDraft(state.editable, state.draftText, state.originalCaret);
+        const restored = restoreListDraft(state.editable, state.draftText, state.originalCaret, newlineOnly);
         const reason = restored ? 'async-corrupt-restored' : 'async-corrupt-restore-failed';
         entry.restored = restored;
         entry.reason = reason;
@@ -3209,11 +3219,11 @@
         return;
       }
       if (corruption) {
-        const restoredExpected = restoreListDraft(state.editable, state.expectedFinal, state.finalCaret);
+        const restoredExpected = restoreListDraft(state.editable, state.expectedFinal, state.finalCaret, newlineOnly);
         state.expectedRestoreAttempted = true;
         state.restoredExpected = restoredExpected;
         if (!restoredExpected && isLastCheckpoint) {
-          const restoredDraft = restoreListDraft(state.editable, state.draftText, state.originalCaret);
+          const restoredDraft = restoreListDraft(state.editable, state.draftText, state.originalCaret, newlineOnly);
           const reason = restoredDraft ? 'async-corrupt-restored' : 'async-corrupt-restore-failed';
           entry.restored = restoredDraft;
           entry.reason = reason;
@@ -3346,8 +3356,11 @@
           };
         }
         const actual = readEditableText(editable);
+        const newlineOnly = plan.insert === '\n';
         const syncMatch = writeResult.ok
-          && normalizeForComparison(actual) === normalizeForComparison(expectedFinal);
+          && (newlineOnly
+            ? normalizeLineState(actual) === normalizeLineState(expectedFinal)
+            : normalizeForComparison(actual) === normalizeForComparison(expectedFinal));
         const syncCode = syncReadbackCode(actual, syncMatch, writeResult.readbackEmpty);
         const attemptMetrics = {
           editor: listEditorType(editable),
@@ -3362,6 +3375,50 @@
         const syncResult = syncMatch ? 'cp-match'
           : (isEmptyReadback(actual) ? 'cp-empty' : 'cp-mismatch');
         if (!syncMatch) {
+          if (newlineOnly) {
+            const unchanged = normalizeLineState(actual) === normalizeLineState(draftText);
+            let restored = false;
+            let reason;
+            if (unchanged) {
+              placeCaretAtOffset(editable, info.caret);
+              reason = 'newline-unchanged';
+            } else {
+              restored = restoreListDraft(editable, draftText, info.caret, true);
+              reason = restored ? 'newline-sync-restored' : 'newline-sync-restore-failed';
+            }
+            addListContinuationCheckpoint(attempt.id, {
+              at: now(),
+              checkpoint: 'cp-sync',
+              result: syncResult,
+              readbackLength: attemptMetrics.readbackLength,
+              expectedLength: expectedFinal.length,
+              restored,
+              editSignal: 'edit-none',
+              reason
+            });
+            updateListContinuationAttempt(attempt, Object.assign({}, attemptMetrics, {
+              sync: syncCode,
+              restored,
+              autoDisabled: true,
+              reason
+            }));
+            failListContinuation({
+              path: 'continue',
+              stage: 'sync',
+              method: 'whole-replace',
+              attemptId: attempt.id,
+              editable,
+              readback: actual,
+              readbackEmpty: writeResult.readbackEmpty || isEmptyReadback(actual),
+              restored,
+              reason
+            });
+            if (!unchanged && !restored) {
+              preventPromptEvent(event);
+              return true;
+            }
+            return false;
+          }
           const restored = restoreListDraft(editable, draftText, info.caret);
           const reason = restored ? 'whole-replace-sync-restored' : 'whole-replace-sync-restore-failed';
           addListContinuationCheckpoint(attempt.id, {
@@ -3429,7 +3486,8 @@
           editableUserSeq: editableUserSeq(editable),
           checkpointIndex: 0,
           restoredExpected: false,
-          expectedRestoreAttempted: false
+          expectedRestoreAttempted: false,
+          newlineOnly
         };
         scheduleAsyncListVerify(state);
         sendListContinuationAttemptSnapshot();
@@ -3560,7 +3618,8 @@
         editableUserSeq: editableUserSeq(editable),
         checkpointIndex: 0,
         restoredExpected: false,
-        expectedRestoreAttempted: false
+        expectedRestoreAttempted: false,
+        newlineOnly: false
       };
       scheduleAsyncListVerify(state);
       captureListUserEdit(editable);

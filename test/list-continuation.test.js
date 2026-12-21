@@ -56,7 +56,21 @@ const cases = [
   ['前文\n1. |', { type: 'continue', insert: '\n' }],
   ['- a\n- |', { type: 'exit', deleteBefore: 2 }],
   ['- a\n- b\n- |', { type: 'exit', deleteBefore: 2 }],
-  ['1. a\n2. |', { type: 'exit', deleteBefore: 3 }]
+  ['1. a\n2. |', { type: 'exit', deleteBefore: 3 }],
+  ['- [ ]|', { type: 'continue', insert: '\n' }],
+  ['- [x]|', { type: 'continue', insert: '\n' }],
+  ['- \u200b|', { type: 'continue', insert: '\n' }],
+  ['- - |', { type: 'continue', insert: '\n' }],
+  ['- a\n  - |', { type: 'continue', insert: '\n' }],
+  ['- a\n* |', { type: 'continue', insert: '\n' }],
+  ['- a\n- [ ] |', { type: 'continue', insert: '\n' }],
+  ['1. a\n2) |', { type: 'continue', insert: '\n' }],
+  ['- a\n1. |', { type: 'continue', insert: '\n' }],
+  ['- \n- |', { type: 'continue', insert: '\n' }],
+  ['- [ ]\n- |', { type: 'continue', insert: '\n' }],
+  ['- [x]\n- |', { type: 'continue', insert: '\n' }],
+  ['- - \n- |', { type: 'continue', insert: '\n' }],
+  ['- \u200b\n- |', { type: 'continue', insert: '\n' }]
 ];
 
 test('list continuation planning follows the case table', () => {

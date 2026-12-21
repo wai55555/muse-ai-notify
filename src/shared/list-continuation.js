@@ -5,9 +5,11 @@
   const Muse = globalScope.Muse;
 
   const BULLET_RE = /^( *)([-*+])([ \t　]+)(.*)$/;
-  const TASK_BULLET_RE = /^( *)([-*+])([ \t　]+)\[( |x|X)\][ \t　]+(.*)$/;
+  const TASK_BULLET_RE = /^( *)([-*+])([ \t　]+)\[( |x|X)\](?:[ \t　]+(.*))?$/;
   const NUMBER_RE = /^( *)(\d{1,9})([.)])([ \t　]+)(.*)$/;
-  const TASK_NUMBER_RE = /^( *)(\d{1,9})([.)])([ \t　]+)\[( |x|X)\][ \t　]+(.*)$/;
+  const TASK_NUMBER_RE = /^( *)(\d{1,9})([.)])([ \t　]+)\[( |x|X)\](?:[ \t　]+(.*))?$/;
+  const ZERO_WIDTH_RE = /[\u200b\u200c\u200d\u2060\ufeff]/g;
+  const MARKER_ONLY_RE = /^(?:[-*+]|\d{1,9}[.)])(?:[ \t　]+)?(?:\[(?: |x|X)\](?:[ \t　]+)?)?$/;
   const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
   const HORIZONTAL_RE = /^([-*_])\1{2,}$/;
 
@@ -42,9 +44,9 @@
     const taskBullet = TASK_BULLET_RE.exec(line);
     const taskNumber = taskBullet ? null : TASK_NUMBER_RE.exec(line);
     if (taskBullet) {
-      match = taskBullet; kind = 'bullet'; task = true; body = match[5];
+      match = taskBullet; kind = 'bullet'; task = true; body = match[5] || '';
     } else if (taskNumber) {
-      match = taskNumber; kind = 'number'; task = true; body = match[6];
+      match = taskNumber; kind = 'number'; task = true; body = match[6] || '';
     } else if ((match = NUMBER_RE.exec(line))) {
       kind = 'number'; body = match[5];
     } else if ((match = BULLET_RE.exec(line))) {
@@ -62,11 +64,18 @@
     };
   }
 
+  function isMeaningfulBody(body) {
+    const cleaned = String(body || '').replace(ZERO_WIDTH_RE, '').trim();
+    if (!cleaned) return false;
+    if (MARKER_ONLY_RE.test(cleaned)) return false;
+    return true;
+  }
+
   function isSameListWithBody(previousLine, current) {
     if (!current) return false;
     const previous = parseListLine(previousLine);
     if (!previous) return false;
-    if (previous.body.trim() === '') return false;
+    if (!isMeaningfulBody(previous.body)) return false;
     if (previous.kind !== current.kind) return false;
     if (previous.task !== current.task) return false;
     if (previous.indent !== current.indent) return false;
@@ -97,7 +106,7 @@
       const { match, kind, task, body, bodyStart } = parsed;
       if (caretCol < bodyStart) return null;
 
-      if (body.trim() === '') {
+      if (!isMeaningfulBody(body)) {
         if (caretCol !== line.length) return null;
         const previousLine = lineIndex > 0 ? lines[lineIndex - 1] : '';
         if (isSameListWithBody(previousLine, parsed)) {
