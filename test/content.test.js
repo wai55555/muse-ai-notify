@@ -3257,7 +3257,7 @@ test('an equivalent trailing representation does not roll back the draft', async
   assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
 });
 
-test('null conversation ids are not treated as the same conversation during verification', async () => {
+test('null conversation ids still verify and only real conversation switches stop checkpoints', async () => {
   const doc = buildMuseDom({ pathname: '/', messages: [{ id: 'u1', role: 'user', text: 'alpha' }] });
   const ctx = loadContent(doc, { verifyDelayMs: 40 });
   ctx.runtime.setListContinuationEnabled(true);
@@ -3271,9 +3271,25 @@ test('null conversation ids are not treated as the same conversation during veri
   area.value = '';
   area.selectionStart = area.selectionEnd = 0;
   await new Promise((resolve) => setTimeout(resolve, 60));
-  assert.equal(area.value, '', 'null conversation guard does not restore into reused editor');
+  assert.equal(area.value, '- item\n- ', 'both-null conversation ids keep verifying and restoring');
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
-  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure.reason, 'checkpoint-restored-expected');
+
+  const doc2 = buildMuseDom({ pathname: '/', messages: [{ id: 'u1', role: 'user', text: 'alpha' }] });
+  const ctx2 = loadContent(doc2, { verifyDelayMs: 40 });
+  ctx2.runtime.setListContinuationEnabled(true);
+  const area2 = addTextarea(doc2, '- item');
+  stubTextareaExec(doc2, area2);
+  const second = shiftEnter(area2);
+  assert.equal(ctx2.runtime.onListContinuationKeyDown(second), true);
+  doc2.location.pathname = '/c/conv-beta-456';
+  area2.value = '';
+  area2.selectionStart = area2.selectionEnd = 0;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(area2.value, '', 'a null to non-null conversation switch stops verification');
+  assert.equal(ctx2.runtime.runtime.listContinuationDisabled, false);
+  assert.equal(ctx2.runtime.runtime.listContinuationFailure, null);
+  assert.equal(ctx2.runtime.runtime.listContinuationAttempt.stopReason, 'async-skipped-conversation');
 });
 
 test('non-editing key presses, IME start, and outside keys do not cancel host corruption restore', async () => {
@@ -3538,9 +3554,8 @@ test('prompt history replacement and non-key editing inputs count as intervening
   area.selectionStart = area.selectionEnd = 0;
   assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', area)), true);
   assert.equal(area.value, 'beta');
-  area.value = '- item';
   await new Promise((resolve) => setTimeout(resolve, 60));
-  assert.equal(area.value, '- item');
+  assert.equal(area.value, 'beta');
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
   assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
 
@@ -4409,6 +4424,7 @@ test('an older async failure does not overwrite a newer attempt diagnostic', asy
   const entryEvent = shiftEnter(area);
   assert.equal(ctx.runtime.onListContinuationKeyDown(entryEvent), true);
   const firstAttemptId = ctx.runtime.runtime.listContinuationAttempt.id;
+  const firstAttemptRecord = ctx.runtime.runtime.listContinuationAttempt;
   area.value = 'plain text';
   area.selectionStart = area.selectionEnd = area.value.length;
   const noneEvent = shiftEnter(area);
@@ -4432,6 +4448,14 @@ test('an older async failure does not overwrite a newer attempt diagnostic', asy
   assert.equal(ctx.runtime.runtime.listContinuationAttempt.reason, 'no-plan');
   assert.equal(ctx.runtime.runtime.listContinuationAttempt.restored, null);
   assert.equal(ctx.runtime.runtime.listContinuationAttempt.autoDisabled, false);
+  assert.equal(firstAttemptRecord.checkpoints.length, 2, 'the older attempt records its checkpoint results');
+  assert.equal(firstAttemptRecord.readbackLength, 0, 'the older attempt metrics are updated as a whole');
+  assert.equal(firstAttemptRecord.expectedLength, 9);
+  assert.equal(firstAttemptRecord.originalLength, 6);
+  assert.equal(firstAttemptRecord.caret, 0);
+  assert.equal(firstAttemptRecord.async, 'async-empty');
+  assert.equal(firstAttemptRecord.restored, true);
+  assert.equal(firstAttemptRecord.reason, 'checkpoint-restored-expected');
 });
 
 test('whole replacement preserves blank lines and trailing spaces in the draft', async () => {
@@ -4551,6 +4575,7 @@ test('overlapping verification timers preserve the newer attempt user edit and r
     assert.equal(first.defaultPrevented, true);
     assert.equal(area.value, '- item\n- ');
     assert.equal(timers.length, 1);
+    const firstAttempt = ctx.runtime.runtime.listContinuationAttempt;
 
     area.value = '- item\n- next';
     area.selectionStart = area.selectionEnd = area.value.length;
@@ -4577,6 +4602,10 @@ test('overlapping verification timers preserve the newer attempt user edit and r
     assert.equal(ctx.runtime.runtime.listUserEdit && ctx.runtime.runtime.listUserEdit.attemptId, secondAttempt.id,
       'the earlier timer leaves the newer attempt capture intact');
     assert.equal(area.value, '', 'the earlier timer does not restore the older draft');
+    assert.equal(firstAttempt.stopReason, 'async-skipped-delegated');
+    assert.equal(firstAttempt.checkpoints.length, 2);
+    assert.equal(firstAttempt.checkpoints[1].result, 'cp-skipped');
+    assert.equal(firstAttempt.checkpoints[1].reason, 'async-skipped-delegated');
 
     timers[1].fn();
     assert.equal(area.value, '- item\n- next\n- typed', 'the newer attempt restores the user edit');
@@ -4620,7 +4649,7 @@ test('captured user edit takes priority over a forward-prefix async match', asyn
   assert.equal(attempt.reason, 'async-user-edit-corrupt-restored');
 });
 
-test('a stale user edit capture after an editing keydown is not restored on empty readback', async () => {
+test('an editing keydown without text change keeps the capture for a later empty restore', async () => {
   const doc = buildMuseDom({});
   const ctx = loadContent(doc, { verifyDelayMs: 40 });
   ctx.runtime.setListContinuationEnabled(true);
@@ -4640,13 +4669,13 @@ test('a stale user edit capture after an editing keydown is not restored on empt
   area.selectionStart = area.selectionEnd = 0;
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
-  assert.equal(area.value, '', 'stale capture is not restored over the newer state');
+  assert.equal(area.value, '- item\n- typed', 'the capture is not invalidated by a no-change editing keydown');
   const failure = ctx.runtime.runtime.listContinuationFailure;
-  assert.equal(failure.reason, 'async-user-edit-corrupt-unrestored');
-  assert.equal(failure.restored, false);
+  assert.equal(failure.reason, 'async-user-edit-corrupt-restored');
+  assert.equal(failure.restored, true);
   const attempt = ctx.runtime.runtime.listContinuationAttempt;
-  assert.equal(attempt.restored, false);
-  assert.equal(attempt.reason, 'async-user-edit-corrupt-unrestored');
+  assert.equal(attempt.restored, true);
+  assert.equal(attempt.reason, 'async-user-edit-corrupt-restored');
   ctx.runtime.stop();
 });
 
@@ -5352,4 +5381,276 @@ test('exit path uses multi-stage checkpoints to restore expected then draft on r
     assert.equal(attempt.autoDisabled, true);
     assert.equal(timers.length, 2);
   });
+});
+
+/* Review regression tests: capture targeting, restore failure, repeat, retention, handoff */
+
+test('history replacement updates the pending capture and restores it on delayed empty', () => {
+  withFakeListTimers((timers) => {
+    const doc = buildMuseDom({
+      messages: [
+        { id: 'u1', role: 'user', text: 'alpha' },
+        { id: 'u2', role: 'user', text: 'beta' }
+      ]
+    });
+    const ctx = loadContent(doc, { checkpointDelaysMs: [20, 40] });
+    ctx.runtime.setListContinuationEnabled(true);
+    const area = addTextarea(doc, '- item');
+    stubTextareaExec(doc, area);
+    const event = shiftEnter(area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+    installTextareaGeometry(doc);
+    ctx.runtime.setPromptHistoryEnabled(true);
+    ctx.runtime.snapshot();
+    area.selectionStart = area.selectionEnd = 0;
+    assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', area)), true);
+    assert.equal(area.value, 'beta');
+    assert.equal(ctx.runtime.runtime.listUserEdit.text, 'beta');
+
+    area.value = '';
+    area.selectionStart = area.selectionEnd = 0;
+    timers[0].fn();
+    assert.equal(area.value, 'beta', 'history replacement is restored after delayed empty');
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+    const failure = ctx.runtime.runtime.listContinuationFailure;
+    assert.equal(failure.reason, 'async-user-edit-corrupt-restored');
+    assert.equal(failure.restored, true);
+  });
+});
+
+test('editing another composer editable does not drop the pending capture of the target', () => {
+  withFakeListTimers((timers) => {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc, { checkpointDelaysMs: [20, 40] });
+    ctx.runtime.setListContinuationEnabled(true);
+    const area = addTextarea(doc, '- item');
+    const other = addTextarea(doc, '');
+    stubTextareaExec(doc, area);
+    const event = shiftEnter(area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+    area.value = '- item\n- typed';
+    area.selectionStart = area.selectionEnd = area.value.length;
+    ctx.runtime.onPromptHistoryInput({ target: area, inputType: 'insertText', data: 'typed' });
+    assert.equal(ctx.runtime.runtime.listUserEdit.editable, area);
+
+    other.value = 'other draft';
+    other.selectionStart = other.selectionEnd = other.value.length;
+    ctx.runtime.onPromptHistoryInput({ target: other, inputType: 'insertText', data: 'other' });
+    assert.equal(ctx.runtime.runtime.listUserEdit.editable, area,
+      'editing another editable keeps the target capture');
+
+    area.value = '';
+    area.selectionStart = area.selectionEnd = 0;
+    timers[0].fn();
+    assert.equal(area.value, '- item\n- typed', 'the target capture is restored');
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+    assert.equal(ctx.runtime.runtime.listContinuationFailure.reason, 'async-user-edit-corrupt-restored');
+  });
+});
+
+test('failed expected restore escalates to draft restore and auto-disable on the next corruption', () => {
+  withFakeListTimers((timers) => {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc, { checkpointDelaysMs: [20, 40] });
+    ctx.runtime.setListContinuationEnabled(true);
+    const area = addTextarea(doc, '- item');
+    let backing = area.value;
+    let blockExpected = false;
+    Object.defineProperty(area, 'value', {
+      configurable: true,
+      get() { return backing; },
+      set(next) {
+        const value = String(next == null ? '' : next);
+        if (blockExpected && value === '- item\n- ') return;
+        backing = value;
+      }
+    });
+    doc.execCommand = (command, ui, value) => {
+      if (command !== 'insertText') return false;
+      if (blockExpected && value === '- item\n- ') return false;
+      area.value = value;
+      area.selectionStart = area.selectionEnd = area.value.length;
+      return true;
+    };
+    const event = shiftEnter(area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+    const attempt = ctx.runtime.runtime.listContinuationAttempt;
+    blockExpected = true;
+    area.value = '';
+    area.selectionStart = area.selectionEnd = 0;
+    timers[0].fn();
+    assert.equal(area.value, '');
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+    assert.equal(ctx.runtime.runtime.listContinuationFailure.reason, 'checkpoint-restore-expected-failed');
+    assert.equal(attempt.checkpoints.length, 2);
+    assert.equal(attempt.checkpoints[1].result, 'cp-empty');
+    assert.equal(attempt.checkpoints[1].restored, false);
+    assert.equal(attempt.checkpoints[1].reason, 'checkpoint-restore-expected-failed');
+    assert.equal(timers.length, 2);
+
+    area.value = '';
+    area.selectionStart = area.selectionEnd = 0;
+    timers[1].fn();
+    assert.equal(area.value, '- item', 'after a failed expected restore, the next corruption restores the draft');
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+    const failure = ctx.runtime.runtime.listContinuationFailure;
+    assert.equal(failure.reason, 'async-corrupt-restored');
+    assert.equal(failure.restored, true);
+    assert.equal(attempt.checkpoints.length, 3);
+    assert.equal(attempt.checkpoints[2].restored, true);
+    assert.equal(attempt.checkpoints[2].reason, 'async-corrupt-restored');
+    assert.equal(attempt.autoDisabled, true);
+  });
+});
+
+test('expected restore failure at the final checkpoint still auto-disables', () => {
+  withFakeListTimers((timers) => {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc, { checkpointDelaysMs: [20] });
+    ctx.runtime.setListContinuationEnabled(true);
+    const area = addTextarea(doc, '- item');
+    let backing = area.value;
+    let blockWrites = false;
+    Object.defineProperty(area, 'value', {
+      configurable: true,
+      get() { return backing; },
+      set(next) {
+        if (blockWrites) return;
+        backing = String(next == null ? '' : next);
+      }
+    });
+    doc.execCommand = (command, ui, value) => {
+      if (command !== 'insertText') return false;
+      if (blockWrites) return false;
+      area.value = value;
+      area.selectionStart = area.selectionEnd = area.value.length;
+      return true;
+    };
+    const event = shiftEnter(area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+    const attempt = ctx.runtime.runtime.listContinuationAttempt;
+    blockWrites = true;
+    backing = '';
+    area.selectionStart = area.selectionEnd = 0;
+    timers[0].fn();
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+    const failure = ctx.runtime.runtime.listContinuationFailure;
+    assert.equal(failure.reason, 'async-corrupt-restore-failed');
+    assert.equal(failure.restored, false);
+    assert.equal(attempt.checkpoints.length, 2);
+    assert.equal(attempt.checkpoints[1].restored, false);
+    assert.equal(attempt.checkpoints[1].reason, 'async-corrupt-restore-failed');
+    assert.equal(attempt.autoDisabled, true);
+  });
+});
+
+test('Shift+Enter repeat events are ignored without recording attempts or snapshots', () => {
+  withFakeListTimers((timers) => {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc, { checkpointDelaysMs: [20] });
+    ctx.runtime.setListContinuationEnabled(true);
+    const area = addTextarea(doc, '- item');
+    stubTextareaExec(doc, area);
+    const beforeMessages = ctx.chromeMessages.length;
+    const repeatEvent = shiftEnter(area, { repeat: true });
+    assert.equal(ctx.runtime.onListContinuationKeyDown(repeatEvent), false);
+    assert.equal(area.value, '- item');
+    assert.equal(ctx.runtime.runtime.listContinuationAttempts.length, 0);
+    assert.equal(ctx.runtime.runtime.listContinuationAttempt, null);
+    assert.equal(ctx.runtime.runtime.listContinuationAttemptSeq, 0);
+    assert.equal(ctx.chromeMessages.length, beforeMessages);
+    assert.equal(timers.length, 0);
+  });
+});
+
+test('plan-none attempts do not evict failed or verifying attempts from history', () => {
+  withFakeListTimers((timers) => {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc, { checkpointDelaysMs: [20, 40] });
+    ctx.runtime.setListContinuationEnabled(true);
+    const area = addTextarea(doc, '- item');
+    stubTextareaExec(doc, area);
+    const first = shiftEnter(area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(first), true);
+    const verifyingAttempt = ctx.runtime.runtime.listContinuationAttempt;
+    assert.equal(ctx.runtime.runtime.listPendingVerifyIds.indexOf(verifyingAttempt.id) !== -1, true);
+
+    const area2 = addTextarea(doc, '- second');
+    doc.execCommand = () => false;
+    const failEvent = shiftEnter(area2);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(failEvent), true);
+    const failedAttempt = ctx.runtime.runtime.listContinuationAttempt;
+    assert.notEqual(failedAttempt.id, verifyingAttempt.id);
+    assert.equal(failedAttempt.autoDisabled, true);
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+
+    const area3 = addTextarea(doc, 'plain text');
+    for (let i = 0; i < 6; i += 1) {
+      const noneEvent = shiftEnter(area3);
+      assert.equal(ctx.runtime.onListContinuationKeyDown(noneEvent), false);
+    }
+    const history = Array.from(ctx.runtime.runtime.listContinuationAttempts);
+    assert.equal(history.length, 5);
+    const ids = history.map((item) => item.id);
+    assert.equal(ids.includes(verifyingAttempt.id), true, 'the verifying attempt stays in history');
+    assert.equal(ids.includes(failedAttempt.id), true, 'the failed attempt stays in history');
+    assert.equal(history[history.length - 1].id, ctx.runtime.runtime.listContinuationAttempt.id);
+    assert.equal(history[history.length - 1].plan, 'plan-none');
+    assert.equal(timers.length, 1);
+  });
+});
+
+test('a failed later continue attempt keeps the earlier verification alive for delayed empty', () => {
+  withFakeListTimers((timers) => {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc, { checkpointDelaysMs: [20, 40] });
+    ctx.runtime.setListContinuationEnabled(true);
+    const area = addTextarea(doc, '- item');
+    stubTextareaExec(doc, area);
+    const first = shiftEnter(area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(first), true);
+    const firstAttempt = ctx.runtime.runtime.listContinuationAttempt;
+    assert.equal(timers.length, 1);
+
+    area.value = '- item\n- next';
+    area.selectionStart = area.selectionEnd = area.value.length;
+    doc.execCommand = () => false;
+    const failedSecond = shiftEnter(area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(failedSecond), true);
+    const secondAttempt = ctx.runtime.runtime.listContinuationAttempt;
+    assert.notEqual(secondAttempt.id, firstAttempt.id);
+    assert.equal(secondAttempt.plan, 'plan-continue');
+    assert.equal(secondAttempt.autoDisabled, true);
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+    assert.equal(timers.length, 1, 'the failed sync attempt schedules no new verification');
+    assert.equal(ctx.runtime.runtime.listPendingVerifyIds.includes(firstAttempt.id), true);
+
+    area.value = '';
+    area.selectionStart = area.selectionEnd = 0;
+    timers[0].fn();
+    assert.equal(area.value, '- item\n- ', 'the earlier verification still restores on delayed empty');
+    assert.equal(firstAttempt.checkpoints.length >= 2, true);
+    assert.equal(firstAttempt.stopReason, null);
+    assert.equal(ctx.runtime.runtime.listContinuationAttempt.id, secondAttempt.id);
+  });
+});
+
+test('the production checkpoint delays remain the five-step schedule and invalid configs fall back', () => {
+  const sandbox = createSandbox({ document: buildMuseDom({}) });
+  assert.deepEqual(Array.from(sandbox.Muse.config.listContinuation.checkpointDelaysMs),
+    [300, 1000, 2000, 5000]);
+
+  for (const invalid of [[], [-1, 'bad']]) {
+    withFakeListTimers((timers) => {
+      const doc = buildMuseDom({});
+      const ctx = loadContent(doc, { checkpointDelaysMs: invalid });
+      ctx.runtime.setListContinuationEnabled(true);
+      const area = addTextarea(doc, '- item');
+      stubTextareaExec(doc, area);
+      const event = shiftEnter(area);
+      assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+      assert.equal(timers.length, 1);
+      assert.equal(timers[0].delay, 300);
+    });
+  }
 });

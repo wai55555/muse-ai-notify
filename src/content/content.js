@@ -61,6 +61,8 @@
       listContinuationAttemptSeq: 0,
       listLastContinueAttemptId: 0,
       listPendingVerifyIds: [],
+      listPendingVerifyEditables: {},
+      listEditableUserSeq: new WeakMap(),
       listSendClickSeq: 0,
       listUserEdit: null,
       listUserSeq: 0,
@@ -348,6 +350,8 @@
       }
       pendingListTimers.clear();
       runtime.listPendingVerifyIds = [];
+      runtime.listPendingVerifyEditables = {};
+      runtime.listEditableUserSeq = new WeakMap();
       runtime.listUserEdit = null;
       while (listenerCleanups.length > 0) {
         const cleanup = listenerCleanups.pop();
@@ -1294,8 +1298,17 @@
       return false;
     }
 
-    function noteUserOperation() {
+    function noteUserOperation(editable) {
       runtime.listUserSeq += 1;
+      if (editable && typeof editable === 'object') {
+        runtime.listEditableUserSeq.set(editable, runtime.listUserSeq);
+      }
+    }
+
+    function editableUserSeq(editable) {
+      if (!editable || typeof editable !== 'object') return 0;
+      const value = runtime.listEditableUserSeq.get(editable);
+      return typeof value === 'number' ? value : 0;
     }
 
     function noteListSendAction() {
@@ -1308,17 +1321,19 @@
         && !event.isComposing && event.keyCode !== 229);
     }
 
-    function latestPendingListVerifyId() {
+    function latestPendingListVerifyId(editable) {
       let latest = null;
       for (const id of runtime.listPendingVerifyIds) {
         if (typeof id !== 'number') continue;
+        const target = runtime.listPendingVerifyEditables[id];
+        if (editable && target !== editable) continue;
         if (latest === null || id > latest) latest = id;
       }
       return latest;
     }
 
     function captureListUserEdit(editable) {
-      const attemptId = latestPendingListVerifyId();
+      const attemptId = latestPendingListVerifyId(editable);
       if (attemptId === null) return;
       try {
         const text = readEditableText(editable);
@@ -2249,7 +2264,8 @@
           }
           const ok = setEditableText(editable, runtime.promptDraftStash);
           if (!ok) return false;
-          noteUserOperation();
+          noteUserOperation(editable);
+          captureListUserEdit(editable);
           runtime.promptInheritedNav = null;
           clearPromptDraftStash();
           preventPromptEvent(event);
@@ -2258,7 +2274,8 @@
         const draft = runtime.promptNav.draft;
         const ok = setEditableText(editable, draft);
         if (!ok) return false;
-        noteUserOperation();
+        noteUserOperation(editable);
+        captureListUserEdit(editable);
         exitPromptNav();
         clearPromptDraftStash();
         preventPromptEvent(event);
@@ -2278,7 +2295,8 @@
           index -= 1;
           const ok = setEditableText(editable, entries[index].text);
           if (!ok) return false;
-          noteUserOperation();
+          noteUserOperation(editable);
+          captureListUserEdit(editable);
           runtime.promptNav.index = index;
           runtime.promptNav.id = entries[index].id;
           publishDraftHandoff();
@@ -2289,7 +2307,8 @@
           index += 1;
           const ok = setEditableText(editable, entries[index].text);
           if (!ok) return false;
-          noteUserOperation();
+          noteUserOperation(editable);
+          captureListUserEdit(editable);
           runtime.promptNav.index = index;
           runtime.promptNav.id = entries[index].id;
           publishDraftHandoff();
@@ -2299,7 +2318,8 @@
         const draft = runtime.promptNav.draft;
         const ok = setEditableText(editable, draft);
         if (!ok) return false;
-        noteUserOperation();
+        noteUserOperation(editable);
+        captureListUserEdit(editable);
         exitPromptNav();
         clearPromptDraftStash();
         preventPromptEvent(event);
@@ -2320,7 +2340,8 @@
       const target = entries[entries.length - 1];
       const ok = setEditableText(editable, target.text);
       if (!ok) return false;
-      noteUserOperation();
+      noteUserOperation(editable);
+      captureListUserEdit(editable);
       runtime.promptNav = { index: entries.length - 1, id: target.id, draft, editable };
       runtime.promptInheritedNav = null;
       publishDraftHandoff();
@@ -2340,7 +2361,7 @@
       }
       if (!listSelf && event && typeof event.inputType === 'string'
         && /^(delete|historyUndo|historyRedo|insertFrom|insertCompositionText|insertReplacementText|insertTranspose|insertText|insertLineBreak|insertParagraph|insertNewline)/i.test(event.inputType)) {
-        noteUserOperation();
+        noteUserOperation(found.editable);
         captureListUserEdit(found.editable);
       }
       if (runtime.promptNav) {
@@ -2708,12 +2729,32 @@
       return entry;
     }
 
+    function isProtectedListContinuationAttempt(attempt) {
+      if (!attempt) return false;
+      if (attempt.plan === 'plan-none') return false;
+      if (runtime.listPendingVerifyIds.indexOf(attempt.id) !== -1) return true;
+      if (attempt.autoDisabled === true || attempt.restored === true) return true;
+      const reasonText = typeof attempt.reason === 'string' ? attempt.reason : '';
+      const stopText = typeof attempt.stopReason === 'string' ? attempt.stopReason : '';
+      if (/(corrupt|restore|failed|restored)/.test(reasonText)) return true;
+      if (/(corrupt|restore|failed|restored)/.test(stopText)) return true;
+      if (Array.isArray(attempt.checkpoints)) {
+        for (const cp of attempt.checkpoints) {
+          if (cp && (cp.restored === true
+            || /(corrupt|restore|failed|restored)/.test(typeof cp.reason === 'string' ? cp.reason : ''))) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
     function recordListContinuationAttempt(details) {
       const data = details || {};
       const previousEdit = runtime.listUserEdit;
       const previousEditPending = !!(previousEdit
         && runtime.listPendingVerifyIds.indexOf(previousEdit.attemptId) !== -1);
-      if (data.plan === 'plan-continue' || !previousEditPending) {
+      if (!previousEditPending) {
         runtime.listUserEdit = null;
       }
       runtime.listContinuationAttemptSeq += 1;
@@ -2740,35 +2781,36 @@
         checkpoints: []
       };
       runtime.listContinuationAttempts.push(runtime.listContinuationAttempt);
-      if (runtime.listContinuationAttempts.length > 5) {
-        runtime.listContinuationAttempts = runtime.listContinuationAttempts.slice(-5);
-      }
-      if (data.plan === 'plan-continue') {
-        runtime.listLastContinueAttemptId = runtime.listContinuationAttempt.id;
+      while (runtime.listContinuationAttempts.length > 5) {
+        const removeIndex = runtime.listContinuationAttempts.findIndex(
+          (item) => !isProtectedListContinuationAttempt(item));
+        if (removeIndex === -1) break;
+        runtime.listContinuationAttempts.splice(removeIndex, 1);
       }
       return runtime.listContinuationAttempt;
     }
 
     function updateListContinuationAttempt(attempt, details) {
-      if (!attempt || !runtime.listContinuationAttempt
-        || runtime.listContinuationAttempt.id !== attempt.id) return;
+      if (!attempt) return;
+      const record = findListContinuationAttempt(attempt.id);
+      if (!record) return;
       const data = details || {};
-      runtime.listContinuationAttempt.at = now();
+      record.at = now();
       for (const key of ['sync', 'async', 'reason', 'editor', 'stopReason']) {
-        if (typeof data[key] === 'string') runtime.listContinuationAttempt[key] = data[key];
+        if (typeof data[key] === 'string') record[key] = data[key];
       }
       for (const key of ['restored', 'execResult']) {
-        if (typeof data[key] === 'boolean') runtime.listContinuationAttempt[key] = data[key];
+        if (typeof data[key] === 'boolean') record[key] = data[key];
       }
       for (const key of ['readbackLength', 'expectedLength', 'originalLength', 'caret']) {
         if (typeof data[key] === 'number' && isFinite(data[key])) {
-          runtime.listContinuationAttempt[key] = data[key];
+          record[key] = data[key];
         }
       }
       if (typeof data.autoDisabled === 'boolean') {
-        runtime.listContinuationAttempt.autoDisabled = data.autoDisabled;
+        record.autoDisabled = data.autoDisabled;
       } else {
-        runtime.listContinuationAttempt.autoDisabled = runtime.listContinuationDisabled === true;
+        record.autoDisabled = runtime.listContinuationDisabled === true;
       }
     }
 
@@ -2854,8 +2896,10 @@
     function listContinuationCheckpointDelays() {
       const listCfg = (cfg && cfg.listContinuation) || {};
       if (Array.isArray(listCfg.checkpointDelaysMs)) {
-        return listCfg.checkpointDelaysMs.filter((value) =>
+        const valid = listCfg.checkpointDelaysMs.filter((value) =>
           typeof value === 'number' && isFinite(value) && value >= 0);
+        if (valid.length > 0) return valid;
+        return [300, 1000, 2000, 5000];
       }
       if (typeof listCfg.verifyDelayMs === 'number') return [listCfg.verifyDelayMs];
       return [300, 1000, 2000, 5000];
@@ -2867,6 +2911,7 @@
 
     function finishListContinuationVerify(state) {
       runtime.listPendingVerifyIds = runtime.listPendingVerifyIds.filter((id) => id !== state.attemptId);
+      delete runtime.listPendingVerifyEditables[state.attemptId];
       clearListContinuationUserEdit(state);
     }
 
@@ -2883,11 +2928,18 @@
     }
 
     function scheduleAsyncListVerify(state) {
-      if (typeof state.attemptId === 'number'
-        && runtime.listPendingVerifyIds.indexOf(state.attemptId) === -1) {
-        runtime.listPendingVerifyIds.push(state.attemptId);
+      if (typeof state.attemptId === 'number') {
+        runtime.listPendingVerifyEditables[state.attemptId] = state.editable;
+        if (state.path === 'continue') {
+          runtime.listLastContinueAttemptId = state.attemptId;
+          runtime.listUserEdit = null;
+        }
+        if (runtime.listPendingVerifyIds.indexOf(state.attemptId) === -1) {
+          runtime.listPendingVerifyIds.push(state.attemptId);
+        }
       }
       state.checkpointIndex = 0;
+      state.expectedRestoreAttempted = false;
       state.restoredExpected = state.restoredExpected === true;
       scheduleListCheckpoint(state);
     }
@@ -2902,7 +2954,26 @@
       const hasOtherPending = runtime.listPendingVerifyIds.some((id) =>
         typeof id === 'number' && id > state.attemptId);
       if (hasOtherPending || runtime.listLastContinueAttemptId > state.attemptId) {
+        const record = findListContinuationAttempt(state.attemptId);
+        if (record) {
+          addListContinuationCheckpoint(state.attemptId, {
+            at: now(),
+            checkpoint,
+            result: 'cp-skipped',
+            readbackLength: null,
+            expectedLength: state.expectedFinal.length,
+            restored: false,
+            editSignal: 'edit-none',
+            reason: 'async-skipped-delegated'
+          });
+          record.at = now();
+          record.async = 'async-skipped';
+          record.reason = 'async-skipped-delegated';
+          record.stopReason = 'async-skipped-delegated';
+        }
         runtime.listPendingVerifyIds = runtime.listPendingVerifyIds.filter((id) => id !== state.attemptId);
+        delete runtime.listPendingVerifyEditables[state.attemptId];
+        sendListContinuationAttemptSnapshot();
         return;
       }
       const attempt = currentListContinuationAttempt(state.attemptId);
@@ -2941,7 +3012,7 @@
         return;
       }
       const currentConv = currentConversationId();
-      if (!state.conversationId || !currentConv || state.conversationId !== currentConv) {
+      if (state.conversationId !== currentConv) {
         stopCheckpoint('async-skipped-conversation');
         return;
       }
@@ -2968,10 +3039,10 @@
       const matchesExact = actualNorm === expectedNorm;
       const prefixMatch = !!(expectedNorm && actualNorm.length > expectedNorm.length
         && actualNorm.indexOf(expectedNorm) === 0);
-      const userEdited = runtime.listUserSeq !== state.userSeq;
+      const userEdited = editableUserSeq(state.editable) !== state.editableUserSeq;
       const edit = runtime.listUserEdit;
       const hasEdit = !!(userEdited && edit && edit.editable === state.editable
-        && edit.attemptId === state.attemptId && edit.seq === runtime.listUserSeq);
+        && edit.attemptId === state.attemptId);
       const editNorm = hasEdit ? normalizeForComparison(edit.text) : null;
       const editExplained = !!(hasEdit && editNorm === actualNorm);
       const editSignal = prefixMatch ? 'edit-prefix' : (userEdited ? 'edit-input' : 'edit-none');
@@ -3000,17 +3071,8 @@
       const asyncCode = actualEmpty ? 'async-empty' : 'async-mismatch';
       const failurePath = state.path === 'exit' ? 'exit' : 'continue';
       const recordOutcome = (fields) => {
-        if (attempt) {
-          updateListContinuationAttempt(attempt, Object.assign({}, metrics, fields));
-        } else {
-          const record = findListContinuationAttempt(state.attemptId);
-          if (!record) return;
-          if (typeof fields.async === 'string') record.async = fields.async;
-          if (typeof fields.restored === 'boolean') record.restored = fields.restored;
-          if (typeof fields.autoDisabled === 'boolean') record.autoDisabled = fields.autoDisabled;
-          if (typeof fields.reason === 'string') record.reason = fields.reason;
-          if (typeof fields.stopReason === 'string') record.stopReason = fields.stopReason;
-        }
+        const record = attempt || findListContinuationAttempt(state.attemptId);
+        if (record) updateListContinuationAttempt(record, Object.assign({}, metrics, fields));
       };
       if (editCorruption || staleEmptyCorruption) {
         let restored = false;
@@ -3043,7 +3105,9 @@
         finishListContinuationVerify(state);
         return;
       }
-      if (corruption && state.restoredExpected) {
+      const nextIndex = index + 1;
+      const isLastCheckpoint = nextIndex >= delays.length;
+      if (corruption && state.expectedRestoreAttempted) {
         const restored = restoreListDraft(state.editable, state.draftText, state.originalCaret);
         const reason = restored ? 'async-corrupt-restored' : 'async-corrupt-restore-failed';
         entry.restored = restored;
@@ -3070,7 +3134,33 @@
       }
       if (corruption) {
         const restoredExpected = restoreListDraft(state.editable, state.expectedFinal, state.finalCaret);
+        state.expectedRestoreAttempted = true;
         state.restoredExpected = restoredExpected;
+        if (!restoredExpected && isLastCheckpoint) {
+          const restoredDraft = restoreListDraft(state.editable, state.draftText, state.originalCaret);
+          const reason = restoredDraft ? 'async-corrupt-restored' : 'async-corrupt-restore-failed';
+          entry.restored = restoredDraft;
+          entry.reason = reason;
+          recordOutcome({
+            async: asyncCode,
+            restored: restoredDraft,
+            autoDisabled: true,
+            reason,
+            stopReason: reason
+          });
+          failListContinuation({
+            path: failurePath,
+            stage: 'async',
+            method: 'whole-replace',
+            attemptId: state.attemptId,
+            readback: actual,
+            readbackEmpty: actualEmpty,
+            restored: restoredDraft,
+            reason
+          });
+          finishListContinuationVerify(state);
+          return;
+        }
         const reason = restoredExpected
           ? 'checkpoint-restored-expected' : 'checkpoint-restore-expected-failed';
         entry.restored = restoredExpected;
@@ -3104,8 +3194,7 @@
           reason: 'async-skipped-user-edit'
         });
       }
-      const nextIndex = index + 1;
-      if (nextIndex < delays.length) {
+      if (!isLastCheckpoint) {
         state.checkpointIndex = nextIndex;
         sendListContinuationAttemptSnapshot();
         scheduleListCheckpoint(state);
@@ -3117,7 +3206,7 @@
 
     function onListContinuationKeyDown(event) {
       if (!ensureActive()) return false;
-      if (!event || event.key !== 'Enter' || !event.shiftKey) return false;
+      if (!event || event.key !== 'Enter' || !event.shiftKey || event.repeat) return false;
       if (event.ctrlKey || event.metaKey || event.altKey) return false;
       if (event.isComposing || event.keyCode === 229) return false;
       const found = findComposerEditable(event.target);
@@ -3257,8 +3346,10 @@
           conversationId: currentConversationId(),
           baselineUserMessages: baselineFromUserMessages(currentUserMessages()),
           userSeq: runtime.listUserSeq,
+          editableUserSeq: editableUserSeq(editable),
           checkpointIndex: 0,
-          restoredExpected: false
+          restoredExpected: false,
+          expectedRestoreAttempted: false
         };
         scheduleAsyncListVerify(state);
         sendListContinuationAttemptSnapshot();
@@ -3384,8 +3475,10 @@
         conversationId: currentConversationId(),
         baselineUserMessages: baselineFromUserMessages(currentUserMessages()),
         userSeq: runtime.listUserSeq,
+        editableUserSeq: editableUserSeq(editable),
         checkpointIndex: 0,
-        restoredExpected: false
+        restoredExpected: false,
+        expectedRestoreAttempted: false
       };
       scheduleAsyncListVerify(state);
       captureListUserEdit(editable);
@@ -3421,9 +3514,10 @@
         addTrackedListener(doc, 'keydown', (event) => {
           if (!ensureActive()) return;
           if (!isEditingKeydown(event)) return;
-          if (findComposerEditable(event.target)) {
+          const found = findComposerEditable(event.target);
+          if (found) {
             if (isSendEnterKeyDown(event)) noteListSendAction();
-            noteUserOperation();
+            noteUserOperation(found.editable);
           }
         }, true);
         addTrackedListener(doc, 'click', (event) => {
