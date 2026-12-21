@@ -5,9 +5,9 @@
   const Muse = globalScope.Muse;
 
   const BULLET_RE = /^( *)([-*+])([ \t　]+)(.*)$/;
-  const TASK_BULLET_RE = /^( *)([-*+])([ \t　]+)\[( |x|X)\][\u200b\u200c\u200d\u2060\ufeff]*(?:[ \t　]+(.*))?$/;
+  const TASK_BULLET_RE = /^( *)([-*+])([ \t　]+)\[( |x|X)\](?:[\u200b\u200c\u200d\u2060\ufeff]+[ \t　]*(.*)|[ \t　]+(.*))?$/;
   const NUMBER_RE = /^( *)(\d{1,9})([.)])([ \t　]+)(.*)$/;
-  const TASK_NUMBER_RE = /^( *)(\d{1,9})([.)])([ \t　]+)\[( |x|X)\][\u200b\u200c\u200d\u2060\ufeff]*(?:[ \t　]+(.*))?$/;
+  const TASK_NUMBER_RE = /^( *)(\d{1,9})([.)])([ \t　]+)\[( |x|X)\](?:[\u200b\u200c\u200d\u2060\ufeff]+[ \t　]*(.*)|[ \t　]+(.*))?$/;
   const ZERO_WIDTH_RE = /[\u200b\u200c\u200d\u2060\ufeff]/g;
   const MARKER_ONLY_RE = /^(?:[-*+]|\d{1,9}[.)])(?:[ \t　]+)?(?:\[(?: |x|X)\](?:[ \t　]+)?)?$/;
   const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
@@ -44,9 +44,11 @@
     const taskBullet = TASK_BULLET_RE.exec(line);
     const taskNumber = taskBullet ? null : TASK_NUMBER_RE.exec(line);
     if (taskBullet) {
-      match = taskBullet; kind = 'bullet'; task = true; body = match[5] || '';
+      match = taskBullet; kind = 'bullet'; task = true;
+      body = match[5] !== undefined ? match[5] : (match[6] || '');
     } else if (taskNumber) {
-      match = taskNumber; kind = 'number'; task = true; body = match[6] || '';
+      match = taskNumber; kind = 'number'; task = true;
+      body = match[6] !== undefined ? match[6] : (match[7] || '');
     } else if ((match = NUMBER_RE.exec(line))) {
       kind = 'number'; body = match[5];
     } else if ((match = BULLET_RE.exec(line))) {

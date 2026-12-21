@@ -6,7 +6,7 @@ Muse Notify (Unofficial)
 
 ## Short description (≤132 characters)
 
-Unofficial muse.ai helper: notifications, sidebar status, prompt history (↑/↓ recall, on by default), and opt-in auto-approval.
+Unofficial muse.ai helper: notifications, sidebar status, prompt history, list continuation (on by default), opt-in auto-approval.
 
 ## Detailed description
 

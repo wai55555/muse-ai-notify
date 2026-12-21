@@ -8,7 +8,7 @@
     "description": "Short extension name for space-constrained surfaces."
   },
   "extDescription": {
-    "message": "Unofficial muse.ai helper: sound and desktop notifications for replies, approvals, and background tasks, plus sidebar status.",
+    "message": "Unofficial muse.ai helper: notifications, sidebar status, prompt history, list continuation (on by default), opt-in auto-approval.",
     "description": "Short description shown on the Chrome Web Store (132 characters or fewer)."
   },
   "actionTitle": {

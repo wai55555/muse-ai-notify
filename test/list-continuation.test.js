@@ -79,7 +79,12 @@ const cases = [
   ['- [ ]\u200b 本文|', { type: 'continue', insert: '\n- [ ] ' }],
   ['1. [ ]\u200b 本文|', { type: 'continue', insert: '\n2. [ ] ' }],
   ['- [ ] [ ]|', { type: 'continue', insert: '\n- [ ] ' }],
-  ['- [x] [ ]|', { type: 'continue', insert: '\n- [ ] ' }]
+  ['- [x] [ ]|', { type: 'continue', insert: '\n- [ ] ' }],
+  ['1. [ ] [ ]|', { type: 'continue', insert: '\n2. [ ] ' }],
+  ['  - [ ] [ ]|', { type: 'continue', insert: '\n  - [ ] ' }],
+  ['- [ ] [ ]\n- [ ] |', { type: 'exit', deleteBefore: 6 }],
+  ['- [ ]\u200b[ ]|', { type: 'continue', insert: '\n- [ ] ' }],
+  ['1. [ ]\u200b[ ]|', { type: 'continue', insert: '\n2. [ ] ' }]
 ];
 
 test('list continuation planning follows the case table', () => {

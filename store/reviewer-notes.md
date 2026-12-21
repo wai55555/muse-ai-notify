@@ -64,13 +64,13 @@ With a signed-in account:
    sound plays. Checkout/payment approvals are never auto-approved. Turning the switch off
    during a run stops the remaining submissions.
 
-Apart from the two bounded cases in this note (automatic approval decisions, and composer
-text replacement when you press ↑ / ↓ for prompt history or Shift+Enter for list
-continuation), the extension only reads the page. Prompt history and list continuation are on
-by default, and draft/history text never leaves the page or enters storage, diagnostics, or
-notifications. Automatic approval is opt-in and off by default; while enabled it submits only
-server-offered decisions for eligible requests. It never denies, never invents a scope, never
-changes permissions, and never reloads a tab.
+Apart from the three bounded writes in this note (composer replacement when you press ↑ / ↓
+for prompt history, composer replacement when you press Shift+Enter for list continuation,
+and opt-in automatic approval decisions), the extension only reads the page. Prompt history
+and list continuation are on by default, and draft/history text never leaves the page or
+enters storage, diagnostics, or notifications. Automatic approval is opt-in and off by
+default; while enabled it submits only server-offered decisions for eligible requests. It
+never denies, never invents a scope, never changes permissions, and never reloads a tab.
 
 ### Permissions
 
@@ -158,7 +158,8 @@ popup は検出異常（`selector-missing`）を表示し、バッジが「!」�
    確認できます（何も送信しません）。対象の承認が出るとページの既存接続で自動承認され、
    承認音は鳴りません。決済系は常に対象外です。実行中に無効化すると残りの送信は止まります。
 
-自動承認と、プロンプト履歴・リスト継続による composer テキスト置換の有界な例外を除き、
+3つの有界な書き込み（プロンプト履歴の ↑ / ↓ による composer テキスト置換、リスト継続の
+Shift+Enter による composer テキスト置換、任意の自動承認による decision 送信）を除き、
 既定ではページを読むだけです。プロンプト履歴とリスト継続は既定で有効で、popup から
 無効化できます。プロンプト履歴は ↑ / ↓ を押したときだけ同じ会話の過去プロンプト
 （最大50件、タブのメモリ内のみ）を呼び戻し、リスト継続は Shift+Enter のときだけ次項目
