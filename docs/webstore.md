@@ -1,5 +1,9 @@
 # Chrome Web Store 公開に向けた検討
 
+> **注意:** 本書は v1.2.0 時点の検討・記録であり、現行版（v1.3.6）の掲載文・審査用コメント・
+> 実機確認項目は `store/listing-en.md`、`store/listing-ja.md`、`store/reviewer-notes.md`、
+> `docs/manual-tests.md` を参照してください。画像・ZIP 手順の一部も本書の記載時点のものです。
+
 対象: `Muse Notify`（v1.2.0、Manifest V3、非公式拡張）
 最終更新: 2026-12-07
 
