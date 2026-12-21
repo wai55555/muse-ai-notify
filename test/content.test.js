@@ -5999,12 +5999,25 @@ test('Shift+Enter behavior table preserves lone empty markers and exits after li
 
 test('lone empty marker newline insertion does not record success when the host drops or skips it', () => {
   const variants = [
-    { name: 'unchanged success', exec: (command, ui, value) => command === 'insertText' },
-    { name: 'dropped trailing newline', exec: (command, ui, value) => {
-      if (command !== 'insertText') return false;
-      area.value = String(value).replace(/\n+$/g, '');
-      area.selectionStart = area.selectionEnd = area.value.length;
-      return true;
+    { name: 'unchanged success', makeExec: (area) => {
+      let calls = 0;
+      return {
+        exec: (command) => { if (command === 'insertText') { calls += 1; return true; } return false; },
+        get calls() { return calls; }
+      };
+    } },
+    { name: 'dropped trailing newline', makeExec: (area) => {
+      let calls = 0;
+      return {
+        exec: (command, ui, value) => {
+          if (command !== 'insertText') return false;
+          calls += 1;
+          area.value = String(value).replace(/\n+$/g, '');
+          area.selectionStart = area.selectionEnd = area.value.length;
+          return true;
+        },
+        get calls() { return calls; }
+      };
     } }
   ];
   for (const row of variants) {
@@ -6013,9 +6026,11 @@ test('lone empty marker newline insertion does not record success when the host 
     ctx.runtime.setListContinuationEnabled(true);
     const area = addTextarea(doc, '- ');
     area.selectionStart = area.selectionEnd = 2;
-    doc.execCommand = row.exec;
+    const exec = row.makeExec(area);
+    doc.execCommand = exec.exec;
     const event = shiftEnter(area);
     assert.equal(ctx.runtime.onListContinuationKeyDown(event), false, row.name);
+    assert.equal(exec.calls >= 1, true, row.name + ': execCommand was actually called');
     assert.equal(event.defaultPrevented, false, row.name);
     assert.equal(area.value, '- ', row.name);
     assert.equal(ctx.runtime.runtime.listContinuationDisabled, true, row.name);
@@ -6186,4 +6201,79 @@ test('contenteditable keeps a lone empty marker and inserts a newline', () => {
   assert.equal(caretRange.startOffset, 3);
   assert.equal(ctx.runtime.runtime.listContinuationAttempt.plan, 'plan-continue');
   assert.equal(ctx.runtime.runtime.listContinuationAttempt.checkpoints[0].result, 'cp-match');
+});
+
+test('lone empty marker normal async checkpoints stay matched without disable or failure', () => {
+  withFakeListTimers((timers) => {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc, { checkpointDelaysMs: [20, 40] });
+    ctx.runtime.setListContinuationEnabled(true);
+    const area = addTextarea(doc, '- ');
+    area.selectionStart = area.selectionEnd = 2;
+    stubTextareaExec(doc, area);
+    const event = shiftEnter(area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+    assert.equal(area.value, '- \n');
+    const attempt = ctx.runtime.runtime.listContinuationAttempt;
+    assert.equal(timers.length, 1);
+
+    timers[0].fn();
+    assert.equal(area.value, '- \n');
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+    assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+    assert.equal(attempt.checkpoints.length, 2);
+    assert.equal(attempt.checkpoints[1].result, 'cp-match');
+    assert.equal(attempt.checkpoints[1].restored, false);
+
+    timers[1].fn();
+    assert.equal(area.value, '- \n');
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+    assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+    assert.equal(attempt.checkpoints.length, 3);
+    assert.equal(attempt.checkpoints.every((cp) => cp.result === 'cp-match'), true);
+    assert.equal(attempt.async, 'async-match');
+    assert.equal(attempt.autoDisabled, false);
+    assert.equal(attempt.reason, 'async-match');
+    assert.equal(ctx.runtime.runtime.listPendingVerifyIds.length, 0);
+  });
+});
+
+test('lone empty marker sync restore failure blocks the default newline and records failure', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- ');
+  area.selectionStart = area.selectionEnd = 2;
+  let backing = '- ';
+  let blockWrites = false;
+  Object.defineProperty(area, 'value', {
+    configurable: true,
+    get() { return backing; },
+    set(next) { if (!blockWrites) backing = String(next == null ? '' : next); }
+  });
+  let calls = 0;
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    calls += 1;
+    if (calls === 1) {
+      backing = '- \n\n';
+      area.selectionStart = area.selectionEnd = backing.length;
+      blockWrites = true;
+      return true;
+    }
+    return false;
+  };
+  const event = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+  assert.equal(event.defaultPrevented, true, 'restore failure keeps the default newline blocked');
+  assert.equal(area.value, '- \n\n');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+  const failure = ctx.runtime.runtime.listContinuationFailure;
+  assert.equal(failure.reason, 'newline-sync-restore-failed');
+  assert.equal(failure.restored, false);
+  const attempt = ctx.runtime.runtime.listContinuationAttempt;
+  assert.equal(attempt.sync, 'sync-mismatch');
+  assert.equal(attempt.reason, 'newline-sync-restore-failed');
+  assert.equal(attempt.restored, false);
+  assert.equal(attempt.autoDisabled, true);
 });
