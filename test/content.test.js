@@ -4140,3 +4140,148 @@ test('input handling does not read the full text when no pending insertion exist
   ctx.runtime.onPromptHistoryInput({ target: area, inputType: 'insertText', data: 'x' });
   assert.equal(reads, 0, 'no full text read occurs when the pending list is empty');
 });
+
+/* Attempt diagnostics: per-attempt values and forced snapshots without body text */
+
+test('a successful list continuation records attempt diagnostics and forces a snapshot', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc, { verifyDelayMs: 20 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+  const entryEvent = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(entryEvent), true);
+  assert.equal(entryEvent.defaultPrevented, true);
+  const attempt = ctx.runtime.runtime.listContinuationAttempt;
+  assert.ok(attempt);
+  assert.equal(typeof attempt.at, 'number');
+  assert.equal(attempt.plan, 'plan-continue');
+  assert.equal(attempt.route, 'whole-replace');
+  assert.equal(attempt.sync, 'sync-match');
+  assert.equal(attempt.async, 'async-not-run');
+  assert.equal(attempt.restored, null);
+  assert.equal(attempt.autoDisabled, false);
+  assert.equal(attempt.reason, 'whole-replace-sync-match');
+  const forced = ctx.chromeMessages.filter((message) =>
+    message.type === 'dom-snapshot' && message.reason === 'list-continuation-attempt');
+  assert.equal(forced.length, 1, 'the attempt snapshot is sent');
+  assert.equal(forced[0].listContinuationAttempt.plan, 'plan-continue');
+  assert.equal(forced[0].listContinuationAttempt.sync, 'sync-match');
+  assert.equal(JSON.stringify(forced[0]).includes('item'), false, 'no draft body in diagnostics');
+
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const done = ctx.runtime.runtime.listContinuationAttempt;
+  assert.equal(done.id, attempt.id);
+  assert.equal(done.async, 'async-match');
+  assert.equal(done.reason, 'async-match');
+  assert.equal(done.autoDisabled, false);
+  assert.equal(done.restored, null);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+});
+
+test('failed list continuation attempts record sync and async classifications', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc, { verifyDelayMs: 20 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  let calls = 0;
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    calls += 1;
+    if (calls === 1) {
+      area.value = '';
+      area.selectionStart = area.selectionEnd = 0;
+      return true;
+    }
+    area.value = value;
+    area.selectionStart = area.selectionEnd = value.length;
+    return true;
+  };
+  const syncEvent = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(syncEvent), true);
+  assert.equal(syncEvent.defaultPrevented, true);
+  const syncAttempt = ctx.runtime.runtime.listContinuationAttempt;
+  assert.equal(syncAttempt.plan, 'plan-continue');
+  assert.equal(syncAttempt.route, 'whole-replace');
+  assert.equal(syncAttempt.sync, 'sync-empty');
+  assert.equal(syncAttempt.async, 'async-not-run');
+  assert.equal(syncAttempt.restored, true);
+  assert.equal(syncAttempt.autoDisabled, true);
+  assert.equal(syncAttempt.reason, 'whole-replace-sync-restored');
+  const failureSnapshots = ctx.chromeMessages.filter((message) =>
+    message.type === 'dom-snapshot' && message.reason === 'list-continuation-disabled');
+  assert.equal(failureSnapshots.length, 1);
+  assert.equal(failureSnapshots[0].listContinuationAttempt.sync, 'sync-empty');
+
+  const doc2 = buildMuseDom({});
+  const ctx2 = loadContent(doc2, { verifyDelayMs: 20 });
+  ctx2.runtime.setListContinuationEnabled(true);
+  const area2 = addTextarea(doc2, '- item');
+  stubTextareaExec(doc2, area2);
+  const entryEvent = shiftEnter(area2);
+  assert.equal(ctx2.runtime.onListContinuationKeyDown(entryEvent), true);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  area2.value = '';
+  area2.selectionStart = area2.selectionEnd = 0;
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  const asyncAttempt = ctx2.runtime.runtime.listContinuationAttempt;
+  assert.equal(asyncAttempt.plan, 'plan-continue');
+  assert.equal(asyncAttempt.sync, 'sync-match');
+  assert.equal(asyncAttempt.async, 'async-empty');
+  assert.equal(asyncAttempt.restored, true);
+  assert.equal(asyncAttempt.autoDisabled, true);
+  assert.equal(asyncAttempt.reason, 'async-corrupt-restored');
+  assert.equal(ctx2.runtime.runtime.listContinuationDisabled, true);
+});
+
+test('list continuation attempt diagnostics record feature-off, no-plan, and auto-disabled reasons', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  const area = addTextarea(doc, 'plain text');
+  const offEvent = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(offEvent), false);
+  let attempt = ctx.runtime.runtime.listContinuationAttempt;
+  assert.equal(attempt.plan, 'plan-none');
+  assert.equal(attempt.route, 'none');
+  assert.equal(attempt.sync, 'sync-not-run');
+  assert.equal(attempt.async, 'async-not-run');
+  assert.equal(attempt.restored, null);
+  assert.equal(attempt.autoDisabled, false);
+  assert.equal(attempt.reason, 'feature-off');
+  assert.equal(typeof attempt.at, 'number');
+
+  ctx.runtime.setListContinuationEnabled(true);
+  const noPlanEvent = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(noPlanEvent), false);
+  attempt = ctx.runtime.runtime.listContinuationAttempt;
+  assert.equal(attempt.plan, 'plan-none');
+  assert.equal(attempt.route, 'none');
+  assert.equal(attempt.sync, 'sync-not-run');
+  assert.equal(attempt.async, 'async-not-run');
+  assert.equal(attempt.restored, null);
+  assert.equal(attempt.autoDisabled, false);
+  assert.equal(attempt.reason, 'no-plan');
+
+  const area2 = addTextarea(doc, '- item');
+  doc.execCommand = () => false;
+  const failEvent = shiftEnter(area2);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(failEvent), true);
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+  const retryEvent = shiftEnter(area2);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(retryEvent), false);
+  attempt = ctx.runtime.runtime.listContinuationAttempt;
+  assert.equal(attempt.plan, 'plan-none');
+  assert.equal(attempt.route, 'none');
+  assert.equal(attempt.sync, 'sync-not-run');
+  assert.equal(attempt.async, 'async-not-run');
+  assert.equal(attempt.restored, null);
+  assert.equal(attempt.autoDisabled, true);
+  assert.equal(attempt.reason, 'auto-disabled');
+
+  const snapshots = ctx.chromeMessages.filter((message) =>
+    message.type === 'dom-snapshot'
+    && (message.reason === 'list-continuation-attempt' || message.reason === 'list-continuation-disabled'));
+  assert.equal(snapshots.length, 4, 'each attempt forces a snapshot');
+  assert.equal(JSON.stringify(snapshots).includes('plain text'), false);
+  assert.equal(JSON.stringify(snapshots).includes('- item'), false);
+});

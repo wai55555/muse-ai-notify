@@ -1123,6 +1123,25 @@
       };
     }
 
+    function sanitizeListContinuationAttempt(raw) {
+      if (!raw || typeof raw !== 'object') return null;
+      const num = (v) => (typeof v === 'number' && isFinite(v) ? v : null);
+      const code = (v, allowed) => (typeof v === 'string' && allowed.indexOf(v) !== -1 ? v : null);
+      return {
+        id: num(raw.id),
+        at: num(raw.at),
+        plan: code(raw.plan, ['plan-continue', 'plan-exit', 'plan-none']),
+        route: code(raw.route, ['whole-replace', 'exec-delete', 'none']),
+        sync: code(raw.sync, ['sync-match', 'sync-empty', 'sync-mismatch', 'sync-not-run']),
+        async: code(raw.async, [
+          'async-match', 'async-empty', 'async-mismatch', 'async-not-run', 'async-skipped'
+        ]),
+        restored: typeof raw.restored === 'boolean' ? raw.restored : null,
+        autoDisabled: raw.autoDisabled === true,
+        reason: typeof raw.reason === 'string' && /^[a-z][a-z0-9-]*$/.test(raw.reason) ? raw.reason : null
+      };
+    }
+
     async function handleSnapshot(tabId, snap) {
       if (!snap || snap.type !== MSG.DOM_SNAPSHOT) return;
       const tab = await tabGet(tabId);
@@ -1142,6 +1161,7 @@
         listContinuationAutoDisabled: typeof snap.listContinuationAutoDisabled === 'boolean'
           ? snap.listContinuationAutoDisabled : null,
         listContinuationFailure: sanitizeListContinuationFailure(snap.listContinuationFailure),
+        listContinuationAttempt: sanitizeListContinuationAttempt(snap.listContinuationAttempt),
         displayLineCheck: sanitizeDisplayLineCheck(snap.displayLineCheck)
       };
       noteGeneration(tabId, pushGeneration.generation);
@@ -2326,6 +2346,7 @@
               composerDetected: meta ? meta.composerDetected : null,
               listContinuationAutoDisabled: meta ? meta.listContinuationAutoDisabled : null,
               listContinuationFailure: meta ? (meta.listContinuationFailure || null) : null,
+              listContinuationAttempt: meta ? (meta.listContinuationAttempt || null) : null,
               displayLineCheck: meta ? (meta.displayLineCheck || null) : null
             };
           });
