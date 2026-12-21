@@ -1293,6 +1293,16 @@
       runtime.listUserSeq += 1;
     }
 
+    function noteListSendAction() {
+      runtime.listSendClickSeq += 1;
+    }
+
+    function isSendEnterKeyDown(event) {
+      return !!(event && event.key === 'Enter' && !event.shiftKey
+        && !event.ctrlKey && !event.metaKey && !event.altKey
+        && !event.isComposing && event.keyCode !== 229);
+    }
+
     function captureListUserEdit(editable) {
       const attempt = runtime.listContinuationAttempt;
       if (!attempt || attempt.plan !== 'plan-continue' || attempt.async !== 'async-not-run') return;
@@ -1587,14 +1597,21 @@
       } catch (err) { /* ignore */ }
     }
 
+    function editableWriteMatches(el, text) {
+      const tag = (el && el.tagName) || '';
+      if (tag === 'TEXTAREA' || tag === 'INPUT') {
+        return normalizeEditableText(readEditableText(el)) === normalizeEditableText(text);
+      }
+      return normalizeForComparison(readEditableText(el)) === normalizeForComparison(text);
+    }
+
     function rawSetEditableText(el, text) {
       selectAllEditable(el);
       const tag = el.tagName || '';
       if (doc && typeof doc.execCommand === 'function') {
         let execResult = false;
         try { execResult = !!doc.execCommand('insertText', false, text); } catch (err) { execResult = false; }
-        const ok = execResult
-          && normalizeEditableText(readEditableText(el)) === normalizeEditableText(text);
+        const ok = execResult && editableWriteMatches(el, text);
         return { ok, execResult };
       }
       // Only reached where execCommand does not exist (test doubles).
@@ -1602,7 +1619,7 @@
       else el.textContent = text;
       dispatchPromptInput(el, text);
       return {
-        ok: normalizeEditableText(readEditableText(el)) === normalizeEditableText(text),
+        ok: editableWriteMatches(el, text),
         execResult: null
       };
     }
@@ -1613,6 +1630,7 @@
       let ok = false;
       let readbackEmpty = false;
       let readbackLength = null;
+      let readbackCaret = null;
       let execResult = null;
       runtime.promptInserting = true;
       try {
@@ -1622,6 +1640,7 @@
         const readback = readEditableText(el);
         readbackEmpty = isEmptyReadback(readback);
         readbackLength = readback.length;
+        readbackCaret = currentCaretOffset(el);
         if (ok) placeCaretAtEnd(el, text);
       } catch (err) {
         ok = false;
@@ -1634,7 +1653,7 @@
         try { rawSetEditableText(el, previous); } catch (err) { /* ignore */ }
         finally { runtime.promptInserting = restoreInserting; }
       }
-      return { ok, readbackEmpty, readbackLength, execResult };
+      return { ok, readbackEmpty, readbackLength, readbackCaret, execResult };
     }
 
     function setEditableText(el, text) {
@@ -2351,6 +2370,9 @@
       const next = enabled === true;
       const was = runtime.listContinuationEnabled === true;
       runtime.listContinuationEnabled = next;
+      if (!next) {
+        runtime.listUserEdit = null;
+      }
       if (next && !was) {
         runtime.listContinuationDisabled = false;
         runtime.listContinuationFailure = null;
@@ -2647,9 +2669,7 @@
 
     function recordListContinuationAttempt(details) {
       const data = details || {};
-      if (data.plan === 'plan-continue' || data.plan === 'plan-exit') {
-        runtime.listUserEdit = null;
-      }
+      runtime.listUserEdit = null;
       runtime.listContinuationAttemptSeq += 1;
       runtime.listContinuationAttempt = {
         id: runtime.listContinuationAttemptSeq,
@@ -2678,6 +2698,7 @@
       if (!attempt || !runtime.listContinuationAttempt
         || runtime.listContinuationAttempt.id !== attempt.id) return;
       const data = details || {};
+      runtime.listContinuationAttempt.at = now();
       for (const key of ['sync', 'async', 'reason', 'editor']) {
         if (typeof data[key] === 'string') runtime.listContinuationAttempt[key] = data[key];
       }
@@ -2702,11 +2723,18 @@
       return runtime.listContinuationAttempt;
     }
 
+    function clearListContinuationUserEdit(state) {
+      const edit = runtime.listUserEdit;
+      if (!edit) return;
+      if (!state || edit.attemptId === state.attemptId) runtime.listUserEdit = null;
+    }
+
     function sendListContinuationAttemptSnapshot() {
       try { sendSnapshot('list-continuation-attempt', true); } catch (err) { /* ignore */ }
     }
 
     function markListContinuationAsyncSkipped(state, reason) {
+      clearListContinuationUserEdit(state);
       const attempt = currentListContinuationAttempt(state && state.attemptId);
       if (!attempt) return;
       updateListContinuationAttempt(attempt, {
@@ -2750,6 +2778,7 @@
       const attemptMatches = !!(attempt && failure
         && typeof details.attemptId === 'number' && details.attemptId === attempt.id);
       if (attemptMatches) {
+        attempt.at = now();
         attempt.reason = failure.reason;
         attempt.restored = failure.restored;
         attempt.autoDisabled = true;
@@ -2757,6 +2786,10 @@
       if (!runtime.listContinuationDisabled) {
         runtime.listContinuationDisabled = true;
         if (attemptMatches) attempt.autoDisabled = true;
+        if (attempt && !attemptMatches) {
+          attempt.autoDisabled = true;
+          attempt.at = now();
+        }
         try { sendSnapshot('list-continuation-disabled', true); } catch (err) { /* ignore */ }
       } else {
         try { sendSnapshot('list-continuation-failure', true); } catch (err) { /* ignore */ }
@@ -2785,12 +2818,12 @@
         markListContinuationAsyncSkipped(state, 'async-skipped-editor');
         return;
       }
+      const attempt = currentListContinuationAttempt(state.attemptId);
       if (detectUserSend(state) || state.sendClickSeq !== runtime.listSendClickSeq) {
-        runtime.listContinuationFailure = null;
+        if (attempt) runtime.listContinuationFailure = null;
         markListContinuationAsyncSkipped(state, 'async-skipped-send');
         return;
       }
-      const attempt = currentListContinuationAttempt(state.attemptId);
       const actual = readEditableText(state.editable);
       const actualNorm = normalizeForComparison(actual);
       const expectedNorm = normalizeForComparison(state.expectedFinal);
@@ -2800,18 +2833,56 @@
         editor: listEditorType(state.editable),
         readbackLength: actual.length,
         expectedLength: state.expectedFinal.length,
-        originalLength: state.draftText.length
+        originalLength: state.draftText.length,
+        caret: currentCaretOffset(state.editable)
       };
-      if (actualNorm === expectedNorm || (expectedNorm && actualNorm.indexOf(expectedNorm) === 0)) {
-        runtime.listContinuationFailure = null;
+      const matchesExpected = actualNorm === expectedNorm
+        || !!(expectedNorm && actualNorm.indexOf(expectedNorm) === 0);
+      const userEdited = runtime.listUserSeq !== state.userSeq;
+      const edit = runtime.listUserEdit;
+      const hasEdit = !!(userEdited && edit && edit.editable === state.editable
+        && edit.attemptId === state.attemptId && edit.seq === runtime.listUserSeq);
+      const editNorm = hasEdit ? normalizeForComparison(edit.text) : null;
+      if (hasEdit) {
+        if (editNorm === actualNorm) {
+          clearListContinuationUserEdit(state);
+          markListContinuationAsyncSkipped(state, 'async-skipped-user-edit');
+          return;
+        }
+        let restored = false;
+        const restoredEdit = restoreListDraft(state.editable, edit.text, edit.caret);
+        restored = restoredEdit;
+        const reason = restored ? 'async-user-edit-corrupt-restored' : 'async-user-edit-corrupt-restore-failed';
+        clearListContinuationUserEdit(state);
         if (attempt) {
+          updateListContinuationAttempt(attempt, Object.assign({}, metrics, {
+            async: actualEmpty ? 'async-empty' : 'async-mismatch',
+            restored,
+            autoDisabled: true,
+            reason
+          }));
+        }
+        failListContinuation({
+          path: 'continue',
+          stage: 'async',
+          method: state.method,
+          attemptId: state.attemptId,
+          readback: actual,
+          readbackEmpty: actualEmpty,
+          restored,
+          reason
+        });
+        return;
+      }
+      if (matchesExpected) {
+        if (attempt) {
+          runtime.listContinuationFailure = null;
           updateListContinuationAttempt(attempt, Object.assign({}, metrics, {
             async: 'async-match',
             autoDisabled: runtime.listContinuationDisabled === true,
-            reason: 'async-match',
-            caret: currentCaretOffset(state.editable)
+            reason: 'async-match'
           }));
-          runtime.listUserEdit = null;
+          clearListContinuationUserEdit(state);
           sendListContinuationAttemptSnapshot();
         }
         return;
@@ -2823,39 +2894,20 @@
         || actualNorm === draftNorm
         || (actualNorm.length > 0 && expectedNorm.indexOf(actualNorm) === 0);
       const asyncCode = actualEmpty ? 'async-empty' : 'async-mismatch';
-      if (runtime.listUserSeq !== state.userSeq) {
-        const edit = runtime.listUserEdit;
-        const hasEdit = !!(edit && edit.editable === state.editable
-          && edit.attemptId === state.attemptId && edit.seq === runtime.listUserSeq);
-        const editNorm = hasEdit ? normalizeForComparison(edit.text) : null;
-        if (hasEdit && editNorm === actualNorm) {
-          runtime.listUserEdit = null;
+      if (userEdited) {
+        if (!actualEmpty) {
+          clearListContinuationUserEdit(state);
           markListContinuationAsyncSkipped(state, 'async-skipped-user-edit');
           return;
         }
-        const draftMissing = !!draftNorm && actualNorm.indexOf(draftNorm) === -1;
-        const corruptWithEdit = actualEmpty || (hasEdit && (draftMissing || looksCorrupt));
-        if (!corruptWithEdit) {
-          if (hasEdit) runtime.listUserEdit = null;
-          markListContinuationAsyncSkipped(state, 'async-skipped-user-edit');
-          return;
-        }
-        let restored = false;
-        let reason;
-        if (hasEdit) {
-          restored = restoreListDraft(state.editable, edit.text, edit.caret);
-          reason = restored ? 'async-user-edit-corrupt-restored' : 'async-user-edit-corrupt-restore-failed';
-        } else {
-          reason = 'async-user-edit-corrupt-unrestored';
-        }
-        runtime.listUserEdit = null;
+        const reason = 'async-user-edit-corrupt-unrestored';
+        clearListContinuationUserEdit(state);
         if (attempt) {
           updateListContinuationAttempt(attempt, Object.assign({}, metrics, {
             async: asyncCode,
-            restored,
+            restored: false,
             autoDisabled: true,
-            reason,
-            caret: currentCaretOffset(state.editable)
+            reason
           }));
         }
         failListContinuation({
@@ -2865,7 +2917,7 @@
           attemptId: state.attemptId,
           readback: actual,
           readbackEmpty: actualEmpty,
-          restored,
+          restored: false,
           reason
         });
         return;
@@ -2885,22 +2937,22 @@
             async: asyncCode,
             restored: false,
             autoDisabled: runtime.listContinuationDisabled === true,
-            reason: 'unexpected-after-async',
-            caret: currentCaretOffset(state.editable)
+            reason: 'unexpected-after-async'
           }));
         }
+        clearListContinuationUserEdit(state);
         try { sendSnapshot('list-continuation-mismatch', true); } catch (err) { /* ignore */ }
         return;
       }
       const restored = restoreListDraft(state.editable, state.draftText, state.originalCaret);
       const reason = restored ? 'async-corrupt-restored' : 'async-corrupt-restore-failed';
+      clearListContinuationUserEdit(state);
       if (attempt) {
         updateListContinuationAttempt(attempt, Object.assign({}, metrics, {
           async: asyncCode,
           restored,
           autoDisabled: true,
-          reason,
-          caret: currentCaretOffset(state.editable)
+          reason
         }));
       }
       failListContinuation({
@@ -2967,11 +3019,15 @@
         });
         const expectedFinal = draftText.slice(0, info.caret) + plan.insert + draftText.slice(info.caret);
         const finalCaret = info.caret + plan.insert.length;
-        let writeResult = { ok: false, readbackEmpty: false, readbackLength: null, execResult: null };
+        let writeResult = {
+          ok: false, readbackEmpty: false, readbackLength: null, readbackCaret: null, execResult: null
+        };
         try {
           writeResult = runWithPromptInserting(() => setEditableTextDetailed(editable, expectedFinal));
         } catch (err) {
-          writeResult = { ok: false, readbackEmpty: false, readbackLength: null, execResult: null };
+          writeResult = {
+            ok: false, readbackEmpty: false, readbackLength: null, readbackCaret: null, execResult: null
+          };
         }
         const actual = readEditableText(editable);
         const syncMatch = writeResult.ok
@@ -2983,7 +3039,9 @@
           readbackLength: typeof writeResult.readbackLength === 'number'
             ? writeResult.readbackLength : actual.length,
           expectedLength: expectedFinal.length,
-          originalLength: draftText.length
+          originalLength: draftText.length,
+          caret: typeof writeResult.readbackCaret === 'number'
+            ? writeResult.readbackCaret : currentCaretOffset(editable)
         };
         if (!syncMatch) {
           const restored = restoreListDraft(editable, draftText, info.caret);
@@ -2992,8 +3050,7 @@
             sync: syncCode,
             restored,
             autoDisabled: true,
-            reason,
-            caret: currentCaretOffset(editable)
+            reason
           }));
           failListContinuation({
             path: 'continue',
@@ -3015,8 +3072,7 @@
           async: 'async-not-run',
           restored: null,
           autoDisabled: runtime.listContinuationDisabled === true,
-          reason: 'whole-replace-sync-match',
-          caret: currentCaretOffset(editable)
+          reason: 'whole-replace-sync-match'
         }));
         const state = {
           editable,
@@ -3054,7 +3110,8 @@
         execResult: ok,
         readbackLength: actual.length,
         expectedLength: expected.length,
-        originalLength: draftText.length
+        originalLength: draftText.length,
+        caret: currentCaretOffset(editable)
       };
       if (!matched) {
         const unchanged = normalizeForComparison(actual) === normalizeForComparison(draftText);
@@ -3065,8 +3122,7 @@
             sync: syncCode,
             restored,
             autoDisabled: true,
-            reason,
-            caret: currentCaretOffset(editable)
+            reason
           }));
           failListContinuation({
             path: 'exit',
@@ -3088,8 +3144,7 @@
           sync: syncCode,
           restored: false,
           autoDisabled: true,
-          reason: 'exit-unchanged',
-          caret: currentCaretOffset(editable)
+          reason: 'exit-unchanged'
         }));
         failListContinuation({
           path: 'exit',
@@ -3107,8 +3162,7 @@
         sync: 'sync-match',
         restored: null,
         autoDisabled: runtime.listContinuationDisabled === true,
-        reason: 'exec-delete-sync-match',
-        caret: currentCaretOffset(editable)
+        reason: 'exec-delete-sync-match'
       }));
       sendListContinuationAttemptSnapshot();
       preventPromptEvent(event);
@@ -3142,7 +3196,10 @@
         addTrackedListener(doc, 'keydown', (event) => {
           if (!ensureActive()) return;
           if (!isEditingKeydown(event)) return;
-          if (findComposerEditable(event.target)) noteUserOperation();
+          if (findComposerEditable(event.target)) {
+            if (isSendEnterKeyDown(event)) noteListSendAction();
+            noteUserOperation();
+          }
         }, true);
         addTrackedListener(doc, 'click', (event) => {
           if (!ensureActive()) return;
@@ -3154,7 +3211,7 @@
           if (!button) return;
           if (!isSendButton(button)) return;
           if (composerRootOf(button)) {
-            runtime.listSendClickSeq += 1;
+            noteListSendAction();
             noteUserOperation();
           }
         }, true);
