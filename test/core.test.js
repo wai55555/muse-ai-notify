@@ -1695,6 +1695,9 @@ test('diagnostics expose per-tab health, ping, reinjection, generation, auto-dis
   assert.equal(entry.orphanDetected, false);
   assert.equal(entry.composerDetected, true);
   assert.equal(entry.listContinuationAutoDisabled, true);
+  assert.equal(typeof diagnostics.generatedAt, 'string');
+  assert.ok(Date.parse(diagnostics.generatedAt) >= 0);
+  assert.equal(typeof entry.snapshotAt, 'number');
   assert.equal(JSON.stringify(diagnostics).includes('m0'), false);
   assert.equal(JSON.stringify(diagnostics).includes(CONV), false);
 });
@@ -2127,6 +2130,11 @@ test('diagnostics retain list continuation failure and display line materials wi
       at: 123, path: 'list-continue', stage: 'async-verify', method: 'exec-insert-text',
       reason: 'async-corrupt-restored', readbackEmpty: true, restored: true, body: 'secret draft body'
     },
+    listContinuationAttempt: {
+      id: 7, at: 125, plan: 'plan-continue', route: 'whole-replace',
+      sync: 'sync-match', async: 'async-empty', restored: true, autoDisabled: true,
+      reason: 'async-corrupt-restored', body: 'secret draft body'
+    },
     displayLineCheck: {
       at: 124, elementType: 'textarea', cursorTop: 30, firstTop: 10, lineHeight: 20, diff: 20,
       result: 'not-first-line', reason: null, rectSource: 'mirror-span', rectIndex: 0,
@@ -2140,6 +2148,11 @@ test('diagnostics retain list continuation failure and display line materials wi
   assert.deepEqual(plain(entry.listContinuationFailure), {
     at: 123, path: 'list-continue', stage: 'async-verify', method: 'exec-insert-text',
     reason: 'async-corrupt-restored', readbackEmpty: true, restored: true
+  });
+  assert.deepEqual(plain(entry.listContinuationAttempt), {
+    id: 7, at: 125, plan: 'plan-continue', route: 'whole-replace',
+    sync: 'sync-match', async: 'async-empty', restored: true, autoDisabled: true,
+    reason: 'async-corrupt-restored'
   });
   assert.deepEqual(plain(entry.displayLineCheck), {
     at: 124, elementType: 'textarea', cursorTop: 30, firstTop: 10, lineHeight: 20, diff: 20,
@@ -2156,5 +2169,6 @@ test('diagnostics retain list continuation failure and display line materials wi
   await restarted.core.init();
   const after = restarted.core.buildDiagnostics().tabs.find((item) => item.tabId === 1);
   assert.deepEqual(plain(after.listContinuationFailure), plain(entry.listContinuationFailure));
+  assert.deepEqual(plain(after.listContinuationAttempt), plain(entry.listContinuationAttempt));
   assert.deepEqual(plain(after.displayLineCheck), plain(entry.displayLineCheck));
 });
