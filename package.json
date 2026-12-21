@@ -1,6 +1,6 @@
 {
   "name": "muse-ai-notify",
-  "version": "1.3.3",
+  "version": "1.3.4",
   "private": true,
   "description": "Unofficial Chrome extension that adds completion notifications and a sidebar status view to muse.ai.",
   "license": "MIT",

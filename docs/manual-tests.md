@@ -181,6 +181,16 @@ Phase 0 のうち fake DOM で確認できた項目と、実機確認が残る�
 | N-2 | 折り返しで2行表示される本文の表示2行目で ↑ を押しても履歴へ入らず、カーソルが表示1行目へ移る。表示1行目で ↑ を押すと履歴へ入る | 表示行で入口が分かれる（textarea / contenteditable とも） | 未確認 |
 | N-3 | 挿入失敗時に popup の診断コピーを取得する | 診断に失敗経路・検証段階・読み戻し空化有無と表示行判定材料が入り、本文は含まれない | 未確認 |
 
+## O. リスト継続 全文置換経路の修正（v1.3.4）
+
+実 muse.ai での確認項目。**すべて未確認（実機未実施）**。確認は利用者が行う。
+
+| # | 検証項目 | 期待 | 結果 |
+|---|---|---|---|
+| O-1 | `- 項目` の行末で Shift+Enter を押す | 既定の改行は止まり、本文が `- 項目` のまま次行へ `- ` が入る（`- 項目\n- `）。カーソルはマーカー直後（末尾）にあり、本文は消えない。Undo は全文置換1回分になる | 未確認 |
+| O-2 | `1. 項目` の行末で Shift+Enter を押す | 既定の改行は止まり、本文が `1. 項目` のまま次行へ `2. ` が入る（`1. 項目\n2. `）。カーソルはマーカー直後にあり、本文は消えない | 未確認 |
+| O-3 | 失敗時（空化・検証不一致・自動無効化を含む）に popup の「診断をコピー」を押し、コピーした JSON を確認する | `tabs[].listContinuationAttempt` に直近試行の `at`、`plan`（`plan-continue` / `plan-exit` / `plan-none`）、`route`（`whole-replace` / `exec-delete` / `none`）、`sync`（`sync-match` / `sync-empty` / `sync-mismatch` / `sync-not-run`）、`async`（`async-match` / `async-empty` / `async-mismatch` / `async-not-run` / `async-skipped`）、`restored`、`autoDisabled`、`reason` が入る。設定 OFF・自動無効化中・plan なしでは理由コードが `feature-off` / `auto-disabled` / `no-plan` になる。本文（下書き・履歴）は含まれない。`generatedAt` と `tabs[].snapshotAt` の差でスナップショットの鮮度を確認できる | 未確認 |
+
 ## 記録
 
 ```
