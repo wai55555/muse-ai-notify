@@ -1306,9 +1306,18 @@
         && !event.isComposing && event.keyCode !== 229);
     }
 
+    function latestPendingListVerifyId() {
+      let latest = null;
+      for (const id of runtime.listPendingVerifyIds) {
+        if (typeof id !== 'number') continue;
+        if (latest === null || id > latest) latest = id;
+      }
+      return latest;
+    }
+
     function captureListUserEdit(editable) {
-      const attempt = runtime.listContinuationAttempt;
-      if (!attempt || attempt.plan !== 'plan-continue' || attempt.async !== 'async-not-run') return;
+      const attemptId = latestPendingListVerifyId();
+      if (attemptId === null) return;
       try {
         const text = readEditableText(editable);
         let caret = text.length;
@@ -1320,7 +1329,7 @@
           if (info && typeof info.caret === 'number') caret = info.caret;
         }
         runtime.listUserEdit = {
-          attemptId: attempt.id,
+          attemptId,
           editable,
           seq: runtime.listUserSeq,
           text,
@@ -2328,7 +2337,7 @@
         return;
       }
       if (!listSelf && event && typeof event.inputType === 'string'
-        && /^(delete|historyUndo|historyRedo|insertFrom|insertCompositionText|insertReplacementText|insertTranspose|insertText)/i.test(event.inputType)) {
+        && /^(delete|historyUndo|historyRedo|insertFrom|insertCompositionText|insertReplacementText|insertTranspose|insertText|insertLineBreak|insertParagraph|insertNewline)/i.test(event.inputType)) {
         noteUserOperation();
         captureListUserEdit(found.editable);
       }
@@ -3157,6 +3166,7 @@
             restored,
             reason
           });
+          captureListUserEdit(editable);
           if (!restored) {
             preventPromptEvent(event);
             return true;
@@ -3179,6 +3189,7 @@
           restored: false,
           reason: 'exit-unchanged'
         });
+        captureListUserEdit(editable);
         return false;
       }
       runtime.listContinuationFailure = null;
@@ -3188,6 +3199,7 @@
         autoDisabled: runtime.listContinuationDisabled === true,
         reason: 'exec-delete-sync-match'
       }));
+      captureListUserEdit(editable);
       sendListContinuationAttemptSnapshot();
       preventPromptEvent(event);
       return true;
