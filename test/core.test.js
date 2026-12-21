@@ -2132,7 +2132,10 @@ test('diagnostics retain list continuation failure and display line materials wi
     },
     listContinuationAttempt: {
       id: 7, at: 125, plan: 'plan-continue', route: 'whole-replace',
-      sync: 'sync-match', async: 'async-empty', restored: true, autoDisabled: true,
+      sync: 'sync-match', async: 'async-empty',
+      editor: 'textarea', execResult: true, readbackLength: 0, expectedLength: 9,
+      originalLength: 6, caret: 6,
+      restored: true, autoDisabled: true,
       reason: 'async-corrupt-restored', body: 'secret draft body'
     },
     displayLineCheck: {
@@ -2151,7 +2154,10 @@ test('diagnostics retain list continuation failure and display line materials wi
   });
   assert.deepEqual(plain(entry.listContinuationAttempt), {
     id: 7, at: 125, plan: 'plan-continue', route: 'whole-replace',
-    sync: 'sync-match', async: 'async-empty', restored: true, autoDisabled: true,
+    sync: 'sync-match', async: 'async-empty',
+    editor: 'textarea', execResult: true, readbackLength: 0, expectedLength: 9,
+    originalLength: 6, caret: 6,
+    restored: true, autoDisabled: true,
     reason: 'async-corrupt-restored'
   });
   assert.deepEqual(plain(entry.displayLineCheck), {

@@ -1136,6 +1136,12 @@
         async: code(raw.async, [
           'async-match', 'async-empty', 'async-mismatch', 'async-not-run', 'async-skipped'
         ]),
+        editor: code(raw.editor, ['textarea', 'contenteditable', 'input']),
+        execResult: typeof raw.execResult === 'boolean' ? raw.execResult : null,
+        readbackLength: num(raw.readbackLength),
+        expectedLength: num(raw.expectedLength),
+        originalLength: num(raw.originalLength),
+        caret: num(raw.caret),
         restored: typeof raw.restored === 'boolean' ? raw.restored : null,
         autoDisabled: raw.autoDisabled === true,
         reason: typeof raw.reason === 'string' && /^[a-z][a-z0-9-]*$/.test(raw.reason) ? raw.reason : null

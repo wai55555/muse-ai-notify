@@ -1782,7 +1782,9 @@ test('unchanged exit read-back disables continuation without a full restore', ()
   assert.equal(inserts, 0, 'no whole-text restore is attempted on an unchanged draft');
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
   assert.equal(ctx.runtime.runtime.listContinuationFailure.path, 'list-exit');
+  assert.equal(ctx.runtime.runtime.listContinuationFailure.reason, 'exit-unchanged');
   assert.equal(ctx.runtime.runtime.listContinuationFailure.readbackEmpty, false);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure.restored, false);
 });
 
 test('failed exit restoration prevents the default newline', () => {
@@ -1812,19 +1814,19 @@ test('failed exit restoration prevents the default newline', () => {
   assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
   assert.equal(event.defaultPrevented, true, 'the default newline is blocked when exit restoration fails');
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure.path, 'list-exit');
+  assert.equal(ctx.runtime.runtime.listContinuationFailure.reason, 'corrupt-unrestored');
   assert.equal(ctx.runtime.runtime.listContinuationFailure.restored, false);
   assert.equal(ctx.runtime.runtime.listContinuationFailure.readbackEmpty, true);
 });
 
-test('read-back comparison absorbs paragraph newlines and line-end whitespace', async () => {
+test('read-back comparison rejects lost blank lines and trailing whitespace', async () => {
   const doc = buildMuseDom({});
   const ctx = loadContent(doc);
   ctx.runtime.setListContinuationEnabled(true);
   const area = addTextarea(doc, '- item');
-  let inserts = 0;
   doc.execCommand = (command) => {
     if (command !== 'insertText') return false;
-    inserts += 1;
     area.value = '- item\n\n-';
     return true;
   };
@@ -1833,10 +1835,15 @@ test('read-back comparison absorbs paragraph newlines and line-end whitespace', 
   assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
   assert.equal(event.defaultPrevented, true);
   await settleListTimers();
-  assert.equal(inserts >= 1, true);
-  assert.equal(area.value, '- item\n\n-');
-  assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
-  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+  assert.equal(area.value, '- item', 'a lost blank line is a mismatch and the draft is restored');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+  const failure = ctx.runtime.runtime.listContinuationFailure;
+  assert.equal(failure.path, 'list-continue');
+  assert.equal(failure.stage, 'sync-verify');
+  assert.equal(failure.method, 'whole-replace');
+  assert.equal(failure.reason, 'whole-replace-sync-restored');
+  assert.equal(failure.readbackEmpty, false);
+  assert.equal(failure.restored, true);
 });
 
 test('read-back comparison still rejects a real content difference', async () => {
@@ -4159,6 +4166,12 @@ test('a successful list continuation records attempt diagnostics and forces a sn
   assert.equal(attempt.route, 'whole-replace');
   assert.equal(attempt.sync, 'sync-match');
   assert.equal(attempt.async, 'async-not-run');
+  assert.equal(attempt.editor, 'textarea');
+  assert.equal(attempt.execResult, true);
+  assert.equal(attempt.readbackLength, 9);
+  assert.equal(attempt.expectedLength, 9);
+  assert.equal(attempt.originalLength, 6);
+  assert.equal(attempt.caret, 9);
   assert.equal(attempt.restored, null);
   assert.equal(attempt.autoDisabled, false);
   assert.equal(attempt.reason, 'whole-replace-sync-match');
@@ -4176,6 +4189,7 @@ test('a successful list continuation records attempt diagnostics and forces a sn
   assert.equal(done.reason, 'async-match');
   assert.equal(done.autoDisabled, false);
   assert.equal(done.restored, null);
+  assert.equal(done.caret, 9);
   assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
 });
 
@@ -4205,6 +4219,12 @@ test('failed list continuation attempts record sync and async classifications', 
   assert.equal(syncAttempt.route, 'whole-replace');
   assert.equal(syncAttempt.sync, 'sync-empty');
   assert.equal(syncAttempt.async, 'async-not-run');
+  assert.equal(syncAttempt.editor, 'textarea');
+  assert.equal(syncAttempt.execResult, true);
+  assert.equal(syncAttempt.readbackLength, 0);
+  assert.equal(syncAttempt.expectedLength, 9);
+  assert.equal(syncAttempt.originalLength, 6);
+  assert.equal(syncAttempt.caret, 6);
   assert.equal(syncAttempt.restored, true);
   assert.equal(syncAttempt.autoDisabled, true);
   assert.equal(syncAttempt.reason, 'whole-replace-sync-restored');
@@ -4228,6 +4248,10 @@ test('failed list continuation attempts record sync and async classifications', 
   assert.equal(asyncAttempt.plan, 'plan-continue');
   assert.equal(asyncAttempt.sync, 'sync-match');
   assert.equal(asyncAttempt.async, 'async-empty');
+  assert.equal(asyncAttempt.readbackLength, 0);
+  assert.equal(asyncAttempt.expectedLength, 9);
+  assert.equal(asyncAttempt.originalLength, 6);
+  assert.equal(asyncAttempt.caret, 6);
   assert.equal(asyncAttempt.restored, true);
   assert.equal(asyncAttempt.autoDisabled, true);
   assert.equal(asyncAttempt.reason, 'async-corrupt-restored');
@@ -4284,4 +4308,166 @@ test('list continuation attempt diagnostics record feature-off, no-plan, and aut
   assert.equal(snapshots.length, 4, 'each attempt forces a snapshot');
   assert.equal(JSON.stringify(snapshots).includes('plain text'), false);
   assert.equal(JSON.stringify(snapshots).includes('- item'), false);
+});
+
+/* Review regression tests: user edits, attempt matching, strict blank lines, exit restore */
+
+test('async verification detects delayed empty or draft loss after user typing and preserves the edit', async () => {
+  for (const corrupted of ['', '- ']) {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc, { verifyDelayMs: 40 });
+    ctx.runtime.setListContinuationEnabled(true);
+    const area = addTextarea(doc, '- item');
+    stubTextareaExec(doc, area);
+    const entryEvent = shiftEnter(area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(entryEvent), true);
+    assert.equal(entryEvent.defaultPrevented, true);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    area.value = '- item\n- typed';
+    area.selectionStart = area.selectionEnd = area.value.length;
+    const seqBefore = ctx.runtime.runtime.listUserSeq;
+    ctx.runtime.onPromptHistoryInput({ target: area, inputType: 'insertText', data: 'typed' });
+    assert.equal(ctx.runtime.runtime.listUserSeq, seqBefore + 1);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    area.value = corrupted;
+    area.selectionStart = area.selectionEnd = corrupted.length;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, true, JSON.stringify(corrupted));
+    const failure = ctx.runtime.runtime.listContinuationFailure;
+    assert.ok(failure, JSON.stringify(corrupted));
+    assert.equal(failure.path, 'list-continue');
+    assert.equal(failure.stage, 'async-verify');
+    assert.equal(failure.method, 'whole-replace');
+    assert.equal(failure.reason, 'async-user-edit-corrupt-restored');
+    assert.equal(failure.readbackEmpty, corrupted === '');
+    assert.equal(failure.restored, true);
+    assert.equal(area.value, '- item\n- typed', 'the user edit is restored, not the older draft');
+    assert.equal(area.selectionStart, '- item\n- typed'.length);
+    const attempt = ctx.runtime.runtime.listContinuationAttempt;
+    assert.equal(attempt.async, corrupted === '' ? 'async-empty' : 'async-mismatch');
+    assert.equal(attempt.restored, true);
+    assert.equal(attempt.autoDisabled, true);
+    assert.equal(attempt.reason, 'async-user-edit-corrupt-restored');
+    assert.equal(attempt.readbackLength, corrupted.length);
+    assert.equal(attempt.caret, '- item\n- typed'.length);
+    assert.equal(JSON.stringify(ctx.runtime.snapshot()).includes('typed'), false);
+  }
+});
+
+test('a typed edit explained by an input event is kept without failure or disable', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc, { verifyDelayMs: 40 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+  const entryEvent = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(entryEvent), true);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  area.value = '- item\n- typed';
+  area.selectionStart = area.selectionEnd = area.value.length;
+  ctx.runtime.onPromptHistoryInput({ target: area, inputType: 'insertText', data: 'typed' });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(area.value, '- item\n- typed');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+  const attempt = ctx.runtime.runtime.listContinuationAttempt;
+  assert.equal(attempt.async, 'async-match');
+  assert.equal(attempt.reason, 'async-match');
+  assert.equal(attempt.autoDisabled, false);
+  assert.equal(attempt.caret, '- item\n- typed'.length);
+});
+
+test('an older async failure does not overwrite a newer attempt diagnostic', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc, { verifyDelayMs: 20 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+  const entryEvent = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(entryEvent), true);
+  const firstAttemptId = ctx.runtime.runtime.listContinuationAttempt.id;
+  area.value = 'plain text';
+  area.selectionStart = area.selectionEnd = area.value.length;
+  const noneEvent = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(noneEvent), false);
+  const secondAttempt = ctx.runtime.runtime.listContinuationAttempt;
+  assert.notEqual(secondAttempt.id, firstAttemptId);
+  assert.equal(secondAttempt.plan, 'plan-none');
+  assert.equal(secondAttempt.reason, 'no-plan');
+  area.value = '';
+  area.selectionStart = area.selectionEnd = 0;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const failure = ctx.runtime.runtime.listContinuationFailure;
+  assert.ok(failure);
+  assert.equal(failure.stage, 'async-verify');
+  assert.equal(failure.reason, 'async-corrupt-restored');
+  assert.equal(ctx.runtime.runtime.listContinuationAttempt.id, secondAttempt.id);
+  assert.equal(ctx.runtime.runtime.listContinuationAttempt.plan, 'plan-none');
+  assert.equal(ctx.runtime.runtime.listContinuationAttempt.route, 'none');
+  assert.equal(ctx.runtime.runtime.listContinuationAttempt.sync, 'sync-not-run');
+  assert.equal(ctx.runtime.runtime.listContinuationAttempt.async, 'async-not-run');
+  assert.equal(ctx.runtime.runtime.listContinuationAttempt.reason, 'no-plan');
+  assert.equal(ctx.runtime.runtime.listContinuationAttempt.restored, null);
+});
+
+test('whole replacement preserves blank lines and trailing spaces in the draft', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc, { verifyDelayMs: 20 });
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item\n\n  second  ');
+  area.selectionStart = area.selectionEnd = 6;
+  stubTextareaExec(doc, area);
+  const entryEvent = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(entryEvent), true);
+  assert.equal(entryEvent.defaultPrevented, true);
+  assert.equal(area.value, '- item\n- \n\n  second  ');
+  assert.equal(area.selectionStart, 9);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(area.value, '- item\n- \n\n  second  ');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+  assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+});
+
+test('a failed exit delete restores the draft through a replacement and records the result', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- ');
+  area.selectionStart = area.selectionEnd = 2;
+  doc.execCommand = (command, ui, value) => {
+    if (command === 'delete') {
+      area.value = 'corrupted output';
+      area.selectionStart = area.selectionEnd = area.value.length;
+      return true;
+    }
+    if (command === 'insertText') {
+      area.value = value;
+      area.selectionStart = area.selectionEnd = value.length;
+      return true;
+    }
+    return false;
+  };
+  const event = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), false);
+  assert.equal(event.defaultPrevented, false);
+  assert.equal(area.value, '- ');
+  assert.equal(area.selectionStart, 2);
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+  const failure = ctx.runtime.runtime.listContinuationFailure;
+  assert.equal(failure.path, 'list-exit');
+  assert.equal(failure.stage, 'sync-verify');
+  assert.equal(failure.reason, 'corrupt-restored');
+  assert.equal(failure.restored, true);
+  const attempt = ctx.runtime.runtime.listContinuationAttempt;
+  assert.equal(attempt.plan, 'plan-exit');
+  assert.equal(attempt.route, 'exec-delete');
+  assert.equal(attempt.sync, 'sync-mismatch');
+  assert.equal(attempt.execResult, true);
+  assert.equal(attempt.readbackLength, 'corrupted output'.length);
+  assert.equal(attempt.expectedLength, 0);
+  assert.equal(attempt.originalLength, 2);
+  assert.equal(attempt.restored, true);
+  assert.equal(attempt.autoDisabled, true);
+  assert.equal(attempt.reason, 'corrupt-restored');
 });
