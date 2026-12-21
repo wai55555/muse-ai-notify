@@ -22,7 +22,8 @@ A Chrome extension (Manifest V3) that observes **muse.ai** and adds:
    can approve eligible muse.ai approval requests (network, or all non-payment types) without
    waiting for you. It only uses the page's existing connection, never clicks the DOM, never
    denies, never invents a scope, and always excludes checkout/payment requests. The switch is
-   off after installation and after updates; every enable requires a risk confirmation. See
+   off by default after installation, updates preserve the saved choice, and every enable
+   requires a risk confirmation. See
    [the v1.1 specification](doc/muse-notify-auto-approve-v1.1-spec.md).
 6. **Visual channels** — toolbar badge (unread count, or "!" on detection errors), tooltip,
    and a favicon dot on the attributed tab.
@@ -37,11 +38,13 @@ A Chrome extension (Manifest V3) that observes **muse.ai** and adds:
 <p align="center"><img src="docs/images/popup.png" alt="Popup: per-kind settings" width="380"></p>
 
 > **Unofficial.** Not affiliated with Meta or muse.ai. By default the extension only observes
-> muse.ai. Two bounded writes exist: prompt history (on by default) replaces only the
+> muse.ai. Three bounded writes exist: prompt history (on by default) replaces only the
 > composer text when you press ↑ / ↓ — it never sends, stores, or transmits prompt text;
-> automatic approval is opt-in and, while enabled, submits only server-offered decisions for
-> eligible requests through the page's existing connection. It never sends conversation
-> content anywhere, never changes permissions, and never synthesizes clicks.
+> list continuation (on by default) replaces only the composer text when you press Shift+Enter
+> and never sends, stores, or transmits draft text; automatic approval is opt-in and, while
+> enabled, submits only server-offered decisions for eligible requests through the page's
+> existing connection. It never sends conversation content anywhere, never changes
+> permissions, and never synthesizes clicks.
 
 ## Install (development)
 
@@ -104,7 +107,7 @@ only (`chrome.storage` and IndexedDB). See [PRIVACY.md](PRIVACY.md).
 ## Testing
 
 ```bash
-npm test                # 410 tests, Node's built-in runner, no dependencies
+npm test                # 412 tests, Node's built-in runner, no dependencies
 npm run test:coverage   # V8 coverage
 node tools/make_fixture_html.js   # regenerate the Chrome smoke fixture
 ```
@@ -130,7 +133,7 @@ src/content/content.js        observation, wake relay, sidebar/visual painting
 src/background/               service worker, state machine driving, notifications, audio
 src/offscreen/                sound-only offscreen document
 src/popup/                    popup UI
-test/                         fake Chrome / fake DOM harness and 410 tests
+test/                         fake Chrome / fake DOM harness and 412 tests
 tools/                        icon generator and fixture generator
 docs/                         design records, probes, manual tests, Web Store notes
 doc/                          the v1 specification (Japanese)
@@ -169,10 +172,12 @@ muse.ai の使い勝手を上げる**非公式**の Chrome 拡張（Manifest V3�
   マスク済み診断コピー、Phase 0 プローブ。UI と通知文面はブラウザの言語に追従します
   （日本語 UI 以外では英語）。
 
-観測が中心の方針で、書き込みは2つの有界な例外に限ります。プロンプト履歴（既定 ON）は
+観測が中心の方針で、書き込みは3つの有界な例外に限ります。プロンプト履歴（既定 ON）は
 ↑ / ↓ を押したときだけ composer のテキストを置換し（保存・送信・診断への混入なし。
-popup で無効化できます）、自動承認（既定 OFF）は有効時のみサーバ提示の decision を
-送ります。権限変更・会話本文の外部送信・タブのリロードは行いません。
+popup で無効化できます）、リスト継続（既定 ON）は Shift+Enter のときだけ composer の
+テキストを置換します（保存・送信・診断への混入なし。popup で無効化できます）。
+自動承認（既定 OFF）は有効時のみサーバ提示の decision を送ります。権限変更・会話本文の
+外部送信・タブのリロードは行いません。
 権限は `storage` / `scripting` / `alarms` / `notifications` /
 `offscreen` と `https://muse.ai/*`（共有ページ `/s/` を除く）のみです。詳細は
 [docs/requirements-traceability.md](docs/requirements-traceability.md) と仕様書

@@ -48,8 +48,8 @@ This extension is not affiliated with Meta or muse.ai.
 
 ## What's new in 1.3.6
 
-- Prompt history and list continuation are on by default and can be turned off in the popup.
-- Draft-preserving safeguards: list continuation verifies the inserted text at multiple checkpoints and restores the draft without losing what you typed.
+- Prompt history (introduced in 1.2.0) and list continuation (introduced in 1.3.0) remain on by default and can be turned off in the popup.
+- Draft-preserving safeguards: list continuation checks the inserted text at multiple checkpoints and restores the draft when possible; if restoration also fails, it records the failure and auto-disables continuation for the tab.
 - Recovery after long-running or idle startup: the content script is reinjected without reloading the tab, and stale list continuation verification is safely abandoned.
 - Empty-item handling: a list marker you placed as a list start is kept and a newline is inserted; an empty item after a non-empty item in the same list exits the list by removing the marker.
 - Prompt history and list continuation keep all draft and history text on the page; nothing is stored or sent.

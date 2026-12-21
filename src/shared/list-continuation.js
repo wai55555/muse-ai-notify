@@ -9,7 +9,7 @@
   const NUMBER_RE = /^( *)(\d{1,9})([.)])([ \t　]+)(.*)$/;
   const TASK_NUMBER_RE = /^( *)(\d{1,9})([.)])([ \t　]+)\[( |x|X)\][\u200b\u200c\u200d\u2060\ufeff]*(?:[ \t　]+(.*))?$/;
   const ZERO_WIDTH_RE = /[\u200b\u200c\u200d\u2060\ufeff]/g;
-  const MARKER_ONLY_RE = /^(?:(?:[-*+]|\d{1,9}[.)])(?:[ \t　]+)?(?:\[(?: |x|X)\](?:[ \t　]+)?)?|\[(?: |x|X)\])$/;
+  const MARKER_ONLY_RE = /^(?:[-*+]|\d{1,9}[.)])(?:[ \t　]+)?(?:\[(?: |x|X)\](?:[ \t　]+)?)?$/;
   const FENCE_RE = /^ {0,3}(`{3,}|~{3,})/;
   const HORIZONTAL_RE = /^([-*_])\1{2,}$/;
 
