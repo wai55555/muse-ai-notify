@@ -1693,167 +1693,279 @@
     }
 
     function captureEditableScroll(el) {
-      const states = [];
-      const seen = [];
-      const add = (node) => {
-        if (!node || node.nodeType !== 1 || seen.indexOf(node) !== -1) return;
-        seen.push(node);
-        const hasTop = typeof node.scrollTop === 'number';
-        const hasLeft = typeof node.scrollLeft === 'number';
-        if (!hasTop && !hasLeft) return;
-        const top = hasTop ? node.scrollTop : 0;
-        const left = hasLeft ? node.scrollLeft : 0;
-        const clientHeight = typeof node.clientHeight === 'number' ? node.clientHeight : null;
-        const scrollHeight = typeof node.scrollHeight === 'number' ? node.scrollHeight : null;
-        const atBottom = !!(clientHeight !== null && scrollHeight !== null
-          && scrollHeight > clientHeight && top + clientHeight >= scrollHeight - 2);
-        states.push({ node, scrollTop: top, scrollLeft: left, clientHeight, scrollHeight, atBottom });
-      };
-      add(el);
-      let parent = el && el.parentElement;
-      while (parent) {
-        add(parent);
-        if (parent === doc.body || parent === doc.documentElement) break;
-        parent = parent.parentElement;
+      try {
+        const states = [];
+        const seen = [];
+        const add = (node) => {
+          try {
+            if (!node || node.nodeType !== 1 || seen.indexOf(node) !== -1) return;
+            seen.push(node);
+            const hasTop = typeof node.scrollTop === 'number';
+            const hasLeft = typeof node.scrollLeft === 'number';
+            if (!hasTop && !hasLeft) return;
+            const top = hasTop ? node.scrollTop : 0;
+            const left = hasLeft ? node.scrollLeft : 0;
+            const clientHeight = typeof node.clientHeight === 'number' ? node.clientHeight : null;
+            const scrollHeight = typeof node.scrollHeight === 'number' ? node.scrollHeight : null;
+            const atBottom = !!(clientHeight !== null && scrollHeight !== null
+              && scrollHeight > clientHeight && top + clientHeight >= scrollHeight - 2);
+            states.push({ node, scrollTop: top, scrollLeft: left, clientHeight, scrollHeight, atBottom });
+          } catch (err) { /* ignore */ }
+        };
+        add(el);
+        let parent = el && el.parentElement;
+        while (parent) {
+          add(parent);
+          if (parent === doc.body || parent === doc.documentElement) break;
+          parent = parent.parentElement;
+        }
+        if (doc && doc.scrollingElement) add(doc.scrollingElement);
+        return states;
+      } catch (err) {
+        return [];
       }
-      if (doc && doc.scrollingElement) add(doc.scrollingElement);
-      return states;
     }
 
     function measureTextareaCaretLine(el) {
-      const style = computedStyleOf(el);
-      if (!style) return null;
-      const lineHeight = lineHeightOf(el, style);
-      if (lineHeight === null) return null;
-      const body = doc && (doc.body || doc.documentElement);
-      if (!body || !doc || typeof doc.createElement !== 'function') return null;
-      let mirror = null;
-      let marker = null;
       try {
-        mirror = doc.createElement('div');
-        if (!mirror || !copyMirrorStyle(mirror, style, el)) return null;
-        if (typeof mirror.setAttribute === 'function') mirror.setAttribute('aria-hidden', 'true');
-        const text = readEditableText(el);
-        const len = text.length;
-        let caret = typeof el.selectionStart === 'number' ? el.selectionStart : len;
-        caret = Math.max(0, Math.min(caret, len));
-        mirror.textContent = text.slice(0, caret);
-        marker = doc.createElement('span');
-        if (!marker) return null;
-        marker.textContent = '\u200b';
-        if (typeof mirror.appendChild === 'function') mirror.appendChild(marker);
-        if (typeof body.appendChild === 'function') body.appendChild(mirror);
-        let cursorTop = null;
-        if (typeof mirror.getBoundingClientRect === 'function'
-          && typeof marker.getBoundingClientRect === 'function') {
-          const mirrorRect = mirror.getBoundingClientRect();
-          const markerRect = marker.getBoundingClientRect();
-          if (mirrorRect && markerRect
-            && typeof mirrorRect.top === 'number' && isFinite(mirrorRect.top)
-            && typeof markerRect.top === 'number' && isFinite(markerRect.top)
-            && (typeof markerRect.height !== 'number' || markerRect.height > 0)
-            && markerRect.top >= mirrorRect.top - 1
-            && markerRect.top <= mirrorRect.top + (mirrorRect.height || 0) + 1) {
-            cursorTop = markerRect.top - mirrorRect.top;
-          }
-        }
-        if (cursorTop === null && typeof mirror.getBoundingClientRect === 'function') {
-          const mirrorRect = mirror.getBoundingClientRect();
-          if (mirrorRect && typeof mirrorRect.top === 'number' && isFinite(mirrorRect.top)
-            && typeof mirrorRect.height === 'number' && isFinite(mirrorRect.height)
-            && mirrorRect.height > 0) {
-            const padTop = parseFloat(style.paddingTop) || 0;
-            const padBottom = parseFloat(style.paddingBottom) || 0;
-            const borderTop = parseFloat(style.borderTopWidth) || 0;
-            const borderBottom = parseFloat(style.borderBottomWidth) || 0;
-            const contentHeight = Math.max(0, mirrorRect.height - padTop - padBottom
-              - borderTop - borderBottom);
-            const lines = Math.max(1, Math.round(contentHeight / lineHeight));
-            cursorTop = borderTop + padTop + (lines - 1) * lineHeight;
-          }
-        }
-        if (cursorTop === null) return null;
-        const borderTop = parseFloat(style.borderTopWidth) || 0;
-        return { lineTop: Math.max(0, cursorTop - borderTop), lineHeight };
-      } catch (err) {
-        return null;
-      } finally {
+        const style = computedStyleOf(el);
+        if (!style) return null;
+        const lineHeight = lineHeightOf(el, style);
+        if (lineHeight === null) return null;
+        const body = doc && (doc.body || doc.documentElement);
+        if (!body || !doc || typeof doc.createElement !== 'function') return null;
+        let mirror = null;
+        let marker = null;
         try {
-          if (mirror) {
-            if (mirror.parentElement && typeof mirror.parentElement.removeChild === 'function') {
-              mirror.parentElement.removeChild(mirror);
-            } else if (body && typeof body.removeChild === 'function') {
-              body.removeChild(mirror);
+          mirror = doc.createElement('div');
+          if (!mirror || !copyMirrorStyle(mirror, style, el)) return null;
+          if (typeof mirror.setAttribute === 'function') mirror.setAttribute('aria-hidden', 'true');
+          const text = readEditableText(el);
+          const len = text.length;
+          let caret = typeof el.selectionStart === 'number' ? el.selectionStart : len;
+          caret = Math.max(0, Math.min(caret, len));
+          mirror.textContent = text.slice(0, caret);
+          marker = doc.createElement('span');
+          if (!marker) return null;
+          marker.textContent = '\u200b';
+          if (typeof mirror.appendChild === 'function') mirror.appendChild(marker);
+          if (typeof body.appendChild === 'function') body.appendChild(mirror);
+          let cursorTop = null;
+          if (typeof mirror.getBoundingClientRect === 'function'
+            && typeof marker.getBoundingClientRect === 'function') {
+            const mirrorRect = mirror.getBoundingClientRect();
+            const markerRect = marker.getBoundingClientRect();
+            if (mirrorRect && markerRect
+              && typeof mirrorRect.top === 'number' && isFinite(mirrorRect.top)
+              && typeof markerRect.top === 'number' && isFinite(markerRect.top)
+              && (typeof markerRect.height !== 'number' || markerRect.height > 0)
+              && markerRect.top >= mirrorRect.top - 1
+              && markerRect.top <= mirrorRect.top + (mirrorRect.height || 0) + 1) {
+              cursorTop = markerRect.top - mirrorRect.top;
             }
           }
-        } catch (err) { /* ignore */ }
+          if (cursorTop === null && typeof mirror.getBoundingClientRect === 'function') {
+            const mirrorRect = mirror.getBoundingClientRect();
+            if (mirrorRect && typeof mirrorRect.top === 'number' && isFinite(mirrorRect.top)
+              && typeof mirrorRect.height === 'number' && isFinite(mirrorRect.height)
+              && mirrorRect.height > 0) {
+              const padTop = parseFloat(style.paddingTop) || 0;
+              const padBottom = parseFloat(style.paddingBottom) || 0;
+              const borderTop = parseFloat(style.borderTopWidth) || 0;
+              const borderBottom = parseFloat(style.borderBottomWidth) || 0;
+              const contentHeight = Math.max(0, mirrorRect.height - padTop - padBottom
+                - borderTop - borderBottom);
+              const lines = Math.max(1, Math.round(contentHeight / lineHeight));
+              cursorTop = borderTop + padTop + (lines - 1) * lineHeight;
+            }
+          }
+          if (cursorTop === null) return null;
+          const borderTop = parseFloat(style.borderTopWidth) || 0;
+          return { lineTop: Math.max(0, cursorTop - borderTop), lineHeight };
+        } catch (err) {
+          return null;
+        } finally {
+          try {
+            if (mirror) {
+              if (mirror.parentElement && typeof mirror.parentElement.removeChild === 'function') {
+                mirror.parentElement.removeChild(mirror);
+              } else if (body && typeof body.removeChild === 'function') {
+                body.removeChild(mirror);
+              }
+            }
+          } catch (err) { /* ignore */ }
+        }
+      } catch (err) {
+        return null;
+      }
+    }
+
+    function isPageScrollNode(node) {
+      return !!(node && (node === doc.scrollingElement || node === doc.documentElement || node === doc.body));
+    }
+
+    function visibleRangeForScrollNode(node) {
+      try {
+        const clientHeight = typeof node.clientHeight === 'number' && isFinite(node.clientHeight)
+          ? node.clientHeight : 0;
+        const scrollHeight = typeof node.scrollHeight === 'number' && isFinite(node.scrollHeight)
+          ? node.scrollHeight : 0;
+        if (clientHeight <= 0 || scrollHeight <= clientHeight) return null;
+        if (isPageScrollNode(node)) {
+          return { visibleTop: 0, visibleBottom: clientHeight, clientHeight, scrollHeight };
+        }
+        if (typeof node.getBoundingClientRect !== 'function') return null;
+        const box = node.getBoundingClientRect();
+        if (!box || typeof box.top !== 'number' || !isFinite(box.top)) return null;
+        return {
+          visibleTop: box.top,
+          visibleBottom: box.top + clientHeight,
+          clientHeight,
+          scrollHeight
+        };
+      } catch (err) {
+        return null;
+      }
+    }
+
+    function adjustScrollForCaretRect(node, caretRect) {
+      try {
+        if (!node || !caretRect) return false;
+        const range = visibleRangeForScrollNode(node);
+        if (!range) return false;
+        const current = typeof node.scrollTop === 'number' && isFinite(node.scrollTop) ? node.scrollTop : 0;
+        let next = current;
+        if (caretRect.bottom > range.visibleBottom + 1) {
+          next = current + (caretRect.bottom - range.visibleBottom) + 4;
+        } else if (caretRect.top < range.visibleTop - 1) {
+          next = current - (range.visibleTop - caretRect.top) - 4;
+        } else {
+          return false;
+        }
+        const max = Math.max(0, range.scrollHeight - range.clientHeight);
+        const clamped = Math.max(0, Math.min(max, next));
+        if (clamped === current) return false;
+        node.scrollTop = clamped;
+        return true;
+      } catch (err) {
+        return false;
+      }
+    }
+
+    function readContentEditableCaretRect(el) {
+      try {
+        const selection = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
+        if (!selection || !selection.rangeCount) return null;
+        const range = selection.getRangeAt(0);
+        if (!range) return null;
+        const startContainer = range.startContainer;
+        if (startContainer && startContainer !== el && !isDescendantOf(startContainer, el)) return null;
+        let rect = null;
+        if (typeof range.getClientRects === 'function') {
+          const rects = range.getClientRects();
+          if (rects && rects.length > 0) {
+            for (let i = 0; i < rects.length; i += 1) {
+              const candidate = rects[i];
+              if (!candidate) continue;
+              const top = typeof candidate.top === 'number' ? candidate.top : NaN;
+              const bottom = typeof candidate.bottom === 'number'
+                ? candidate.bottom : top + (typeof candidate.height === 'number' ? candidate.height : 0);
+              if (isFinite(top) && isFinite(bottom) && bottom - top > 0.5) {
+                rect = { top, bottom, height: bottom - top };
+                break;
+              }
+            }
+          }
+        }
+        if (!rect && typeof range.getBoundingClientRect === 'function') {
+          const raw = range.getBoundingClientRect();
+          if (raw) {
+            const top = typeof raw.top === 'number' ? raw.top : NaN;
+            const bottom = typeof raw.bottom === 'number'
+              ? raw.bottom : top + (typeof raw.height === 'number' ? raw.height : 0);
+            if (isFinite(top) && isFinite(bottom) && bottom - top > 0.5) {
+              rect = { top, bottom, height: bottom - top };
+            }
+          }
+        }
+        return rect;
+      } catch (err) {
+        return null;
+      }
+    }
+
+    function textareaCaretViewportRect(el, measured) {
+      try {
+        if (!el || !measured || typeof el.getBoundingClientRect !== 'function') return null;
+        const box = el.getBoundingClientRect();
+        if (!box || typeof box.top !== 'number' || !isFinite(box.top)) return null;
+        const scrollTop = typeof el.scrollTop === 'number' && isFinite(el.scrollTop) ? el.scrollTop : 0;
+        const top = box.top + measured.lineTop - scrollTop;
+        return { top, bottom: top + measured.lineHeight, height: measured.lineHeight };
+      } catch (err) {
+        return null;
       }
     }
 
     function restoreEditableScroll(el, states, followCaret) {
-      if (!Array.isArray(states) || states.length === 0) return;
-      for (const state of states) {
-        try {
-          if (typeof state.node.scrollTop === 'number') state.node.scrollTop = state.scrollTop;
-          if (typeof state.node.scrollLeft === 'number') state.node.scrollLeft = state.scrollLeft;
-        } catch (err) { /* ignore */ }
-      }
-      if (!followCaret) return;
-      const tag = (el && el.tagName) || '';
-      if (tag === 'TEXTAREA' || tag === 'INPUT') {
-        const own = states.find((state) => state.node === el);
-        const clientHeight = typeof el.clientHeight === 'number'
-          ? el.clientHeight : (own ? own.clientHeight : null);
-        const scrollHeight = typeof el.scrollHeight === 'number'
-          ? el.scrollHeight : (own ? own.scrollHeight : null);
-        if (clientHeight !== null && scrollHeight !== null && clientHeight > 0
-          && scrollHeight > clientHeight) {
-          const current = typeof el.scrollTop === 'number' ? el.scrollTop : (own ? own.scrollTop : 0);
+      try {
+        if (!Array.isArray(states) || states.length === 0) return;
+        for (const state of states) {
+          try {
+            if (typeof state.node.scrollTop === 'number') state.node.scrollTop = state.scrollTop;
+            if (typeof state.node.scrollLeft === 'number') state.node.scrollLeft = state.scrollLeft;
+          } catch (err) { /* ignore */ }
+        }
+        if (!followCaret) return;
+        const tag = (el && el.tagName) || '';
+        if (tag === 'TEXTAREA' || tag === 'INPUT') {
+          const own = states.find((state) => state.node === el);
           const measured = measureTextareaCaretLine(el);
           if (measured) {
-            const caretTop = measured.lineTop;
-            const caretBottom = caretTop + measured.lineHeight;
-            let next = current;
-            if (caretBottom > current + clientHeight - 1) next = caretBottom - clientHeight;
-            else if (caretTop < current) next = caretTop;
-            if (next !== current) {
-              const max = Math.max(0, scrollHeight - clientHeight);
-              try { el.scrollTop = Math.max(0, Math.min(max, next)); } catch (err) { /* ignore */ }
+            const clientHeight = typeof el.clientHeight === 'number'
+              ? el.clientHeight : (own ? own.clientHeight : null);
+            const scrollHeight = typeof el.scrollHeight === 'number'
+              ? el.scrollHeight : (own ? own.scrollHeight : null);
+            if (clientHeight !== null && scrollHeight !== null && clientHeight > 0
+              && scrollHeight > clientHeight) {
+              const current = typeof el.scrollTop === 'number' ? el.scrollTop : 0;
+              const caretTop = measured.lineTop;
+              const caretBottom = caretTop + measured.lineHeight;
+              let next = current;
+              if (caretBottom > current + clientHeight - 1) next = caretBottom - clientHeight;
+              else if (caretTop < current - 1) next = caretTop;
+              if (next !== current) {
+                const max = Math.max(0, scrollHeight - clientHeight);
+                try { el.scrollTop = Math.max(0, Math.min(max, next)); } catch (err) { /* ignore */ }
+              }
+            }
+            for (const state of states) {
+              if (!state || state.node === el) continue;
+              const rect = textareaCaretViewportRect(el, measured);
+              if (!rect) break;
+              adjustScrollForCaretRect(state.node, rect);
             }
             return;
           }
-          const len = String(el.value == null ? '' : el.value).length;
-          const caret = typeof el.selectionStart === 'number' ? el.selectionStart : len;
-          if (own && own.atBottom && caret >= len - 1) {
-            try { el.scrollTop = Math.max(0, scrollHeight - clientHeight); } catch (err) { /* ignore */ }
+          const clientHeight = typeof el.clientHeight === 'number'
+            ? el.clientHeight : (own ? own.clientHeight : null);
+          const scrollHeight = typeof el.scrollHeight === 'number'
+            ? el.scrollHeight : (own ? own.scrollHeight : null);
+          if (clientHeight !== null && scrollHeight !== null && clientHeight > 0
+            && scrollHeight > clientHeight && own && own.atBottom) {
+            const len = String(el.value == null ? '' : el.value).length;
+            const caret = typeof el.selectionStart === 'number' ? el.selectionStart : len;
+            if (caret >= len - 1) {
+              try { el.scrollTop = Math.max(0, scrollHeight - clientHeight); } catch (err) { /* ignore */ }
+            }
           }
           return;
         }
-        return;
-      }
-      try {
-        const selection = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
-        if (!selection || !selection.rangeCount) return;
-        const range = selection.getRangeAt(0);
-        if (!range || typeof range.getBoundingClientRect !== 'function') return;
-        const caretRect = range.getBoundingClientRect();
-        if (!caretRect || typeof caretRect.top !== 'number' || !isFinite(caretRect.top)) return;
         for (const state of states) {
-          const node = state.node;
-          const clientHeight = typeof node.clientHeight === 'number' ? node.clientHeight : 0;
-          const scrollHeight = typeof node.scrollHeight === 'number' ? node.scrollHeight : 0;
-          if (clientHeight <= 0 || scrollHeight <= clientHeight) continue;
-          if (typeof node.getBoundingClientRect !== 'function') continue;
-          const box = node.getBoundingClientRect();
-          if (!box || typeof box.top !== 'number' || !isFinite(box.top)) continue;
-          const visibleTop = box.top;
-          const visibleBottom = box.top + clientHeight;
-          const caretBottom = typeof caretRect.bottom === 'number' ? caretRect.bottom : caretRect.top;
-          if (caretBottom > visibleBottom) {
-            node.scrollTop += caretBottom - visibleBottom + 4;
-          } else if (caretRect.top < visibleTop) {
-            node.scrollTop = Math.max(0, node.scrollTop - (visibleTop - caretRect.top + 4));
-          }
+          if (!state) continue;
+          const rect = readContentEditableCaretRect(el);
+          if (!rect) return;
+          adjustScrollForCaretRect(state.node, rect);
         }
       } catch (err) { /* ignore */ }
     }
@@ -2849,8 +2961,9 @@
       return false;
     }
 
-    function restoreListDraft(el, draftText, caret, strictNewline) {
-      const scrollStates = captureEditableScroll(el);
+    function restoreListDraft(el, draftText, caret, strictNewline, savedScrollStates) {
+      const scrollStates = Array.isArray(savedScrollStates)
+        ? savedScrollStates : captureEditableScroll(el);
       let restored = false;
       try { restored = setEditableText(el, draftText); } catch (err) { restored = false; }
       if (restored && strictNewline) {
@@ -3335,7 +3448,7 @@
         if (record) updateListContinuationAttempt(record, Object.assign({}, metrics, fields));
       };
       if (editCorruption) {
-        const restored = restoreListDraft(state.editable, edit.text, edit.caret, newlineOnly);
+        const restored = restoreListDraft(state.editable, edit.text, edit.caret, newlineOnly, state.scrollStates);
         const reason = restored ? 'async-user-edit-corrupt-restored' : 'async-user-edit-corrupt-restore-failed';
         entry.restored = restored;
         entry.reason = reason;
@@ -3363,7 +3476,7 @@
       const nextIndex = index + 1;
       const isLastCheckpoint = nextIndex >= delays.length;
       if (corruption && state.expectedRestoreAttempted) {
-        const restored = restoreListDraft(state.editable, state.draftText, state.originalCaret, newlineOnly);
+        const restored = restoreListDraft(state.editable, state.draftText, state.originalCaret, newlineOnly, state.scrollStates);
         const reason = restored ? 'async-corrupt-restored' : 'async-corrupt-restore-failed';
         entry.restored = restored;
         entry.reason = reason;
@@ -3389,11 +3502,11 @@
         return;
       }
       if (corruption) {
-        const restoredExpected = restoreListDraft(state.editable, state.expectedFinal, state.finalCaret, newlineOnly);
+        const restoredExpected = restoreListDraft(state.editable, state.expectedFinal, state.finalCaret, newlineOnly, state.scrollStates);
         state.expectedRestoreAttempted = true;
         state.restoredExpected = restoredExpected;
         if (!restoredExpected && isLastCheckpoint) {
-          const restoredDraft = restoreListDraft(state.editable, state.draftText, state.originalCaret, newlineOnly);
+          const restoredDraft = restoreListDraft(state.editable, state.draftText, state.originalCaret, newlineOnly, state.scrollStates);
           const reason = restoredDraft ? 'async-corrupt-restored' : 'async-corrupt-restore-failed';
           entry.restored = restoredDraft;
           entry.reason = reason;
@@ -3662,7 +3775,8 @@
           checkpointIndex: 0,
           restoredExpected: false,
           expectedRestoreAttempted: false,
-          newlineOnly
+          newlineOnly,
+          scrollStates
         };
         scheduleAsyncListVerify(state);
         sendListContinuationAttemptSnapshot();
@@ -3798,7 +3912,8 @@
         checkpointIndex: 0,
         restoredExpected: false,
         expectedRestoreAttempted: false,
-        newlineOnly: false
+        newlineOnly: false,
+        scrollStates: exitScrollStates
       };
       scheduleAsyncListVerify(state);
       captureListUserEdit(editable);
