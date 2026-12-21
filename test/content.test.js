@@ -6277,3 +6277,166 @@ test('lone empty marker sync restore failure blocks the default newline and reco
   assert.equal(attempt.restored, false);
   assert.equal(attempt.autoDisabled, true);
 });
+
+/* Scroll jump prevention for list continuation and prompt history */
+
+test('list continuation preserves textarea scroll position for continue, exit, and newline-only writes', () => {
+  const makeLong = (tail) => Array.from({ length: 40 }, (_, index) => 'line ' + index).join('\n') + '\n' + tail;
+
+  {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc);
+    ctx.runtime.setListContinuationEnabled(true);
+    const long = makeLong('- item');
+    const area = addTextarea(doc, long);
+    doc.execCommand = (command, ui, value) => {
+      if (command !== 'insertText') return false;
+      area.value = value;
+      area.selectionStart = area.selectionEnd = value.length;
+      area.scrollTop = 0;
+      return true;
+    };
+    area.scrollTop = 120;
+    const event = shiftEnter(area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+    assert.equal(area.value, long + '\n- ');
+    assert.equal(area.scrollTop, 120, 'continue keeps the scroll position');
+    assert.equal(area.selectionStart, area.value.length);
+  }
+
+  {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc);
+    ctx.runtime.setListContinuationEnabled(true);
+    const long = makeLong('- a\n- ');
+    const area = addTextarea(doc, long);
+    doc.execCommand = (command) => {
+      if (command !== 'delete') return false;
+      area.value = area.value.slice(0, -2);
+      area.selectionStart = area.selectionEnd = area.value.length;
+      area.scrollTop = 0;
+      return true;
+    };
+    area.scrollTop = 180;
+    const event = shiftEnter(area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+    assert.equal(area.value, long.slice(0, -2));
+    assert.equal(area.scrollTop, 180, 'exit keeps the scroll position');
+  }
+
+  {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc);
+    ctx.runtime.setListContinuationEnabled(true);
+    const long = makeLong('前文\n- ');
+    const area = addTextarea(doc, long);
+    doc.execCommand = (command, ui, value) => {
+      if (command !== 'insertText') return false;
+      area.value = value;
+      area.selectionStart = area.selectionEnd = value.length;
+      area.scrollTop = 0;
+      return true;
+    };
+    area.scrollTop = 160;
+    const event = shiftEnter(area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+    assert.equal(area.value, long + '\n');
+    assert.equal(area.scrollTop, 160, 'newline-only insertion keeps the scroll position');
+  }
+});
+
+test('list continuation scrolls to the new caret when the textarea was already at the bottom', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  area.clientHeight = 100;
+  area.scrollHeight = 500;
+  area.scrollTop = 400;
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    area.value = value;
+    area.selectionStart = area.selectionEnd = value.length;
+    area.scrollHeight = 540;
+    area.scrollTop = 0;
+    return true;
+  };
+  const event = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+  assert.equal(area.value, '- item\n- ');
+  assert.equal(area.scrollTop, 440, 'a bottom-scrolled textarea follows the new final line');
+});
+
+test('list continuation preserves contenteditable scroll position across full replacement', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const composer = doc.querySelector('[data-hatch-composer-root]');
+  const editable = h('div', { contenteditable: 'true' }, ['- item']);
+  composer.appendChild(editable);
+  const textNode = editable.childNodes[0];
+  let caretRange = {
+    startContainer: textNode,
+    startOffset: 6,
+    collapsed: true,
+    setStart(node, offset) { this.startContainer = node; this.startOffset = offset; this.collapsed = true; },
+    cloneRange() { return this; },
+    toString() { return ''; }
+  };
+  ctx.fakeWindow.getSelection = () => ({
+    rangeCount: 1,
+    isCollapsed: true,
+    getRangeAt: () => caretRange,
+    removeAllRanges() {},
+    addRange(range) { if (range) caretRange = range; },
+    modify() {}
+  });
+  doc.createRange = () => ({
+    startContainer: null,
+    startOffset: 0,
+    selectNodeContents() {},
+    collapse() {},
+    setStart(node, offset) { this.startContainer = node; this.startOffset = offset; },
+    cloneRange() { return this; },
+    toString() { return ''; }
+  });
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    textNode.nodeValue = value;
+    editable.scrollTop = 0;
+    caretRange = {
+      startContainer: textNode,
+      startOffset: value.length,
+      collapsed: true,
+      setStart(node, offset) { this.startContainer = node; this.startOffset = offset; },
+      cloneRange() { return this; },
+      toString() { return ''; }
+    };
+    return true;
+  };
+  editable.scrollTop = 260;
+  const event = shiftEnter(editable);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+  assert.equal(editable.textContent, '- item\n- ');
+  assert.equal(editable.scrollTop, 260, 'contenteditable keeps its scroll position');
+});
+
+test('prompt history full replacement preserves textarea scroll position', () => {
+  const doc = twoEntryDoc();
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const area = addHistoryArea(doc, 'my draft');
+  area.scrollTop = 150;
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    area.value = value;
+    area.selectionStart = area.selectionEnd = value.length;
+    area.scrollTop = 0;
+    return true;
+  };
+  const event = keyEvent('ArrowUp', area);
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(event), true);
+  assert.equal(area.value, 'beta');
+  assert.equal(area.scrollTop, 150, 'history replacement keeps the scroll position');
+});
