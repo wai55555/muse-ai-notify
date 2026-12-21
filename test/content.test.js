@@ -6277,3 +6277,634 @@ test('lone empty marker sync restore failure blocks the default newline and reco
   assert.equal(attempt.restored, false);
   assert.equal(attempt.autoDisabled, true);
 });
+
+/* Scroll jump prevention for list continuation and prompt history */
+
+test('list continuation preserves textarea scroll position for continue, exit, and newline-only writes', () => {
+  const makeLong = (tail) => Array.from({ length: 40 }, (_, index) => 'line ' + index).join('\n') + '\n' + tail;
+
+  {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc);
+    ctx.runtime.setListContinuationEnabled(true);
+    const long = makeLong('- item');
+    const area = addTextarea(doc, long);
+    doc.execCommand = (command, ui, value) => {
+      if (command !== 'insertText') return false;
+      area.value = value;
+      area.selectionStart = area.selectionEnd = value.length;
+      area.scrollTop = 0;
+      return true;
+    };
+    area.scrollTop = 120;
+    const event = shiftEnter(area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+    assert.equal(area.value, long + '\n- ');
+    assert.equal(area.scrollTop, 120, 'continue keeps the scroll position');
+    assert.equal(area.selectionStart, area.value.length);
+  }
+
+  {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc);
+    ctx.runtime.setListContinuationEnabled(true);
+    const long = makeLong('- a\n- ');
+    const area = addTextarea(doc, long);
+    doc.execCommand = (command) => {
+      if (command !== 'delete') return false;
+      area.value = area.value.slice(0, -2);
+      area.selectionStart = area.selectionEnd = area.value.length;
+      area.scrollTop = 0;
+      return true;
+    };
+    area.scrollTop = 180;
+    const event = shiftEnter(area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+    assert.equal(area.value, long.slice(0, -2));
+    assert.equal(area.scrollTop, 180, 'exit keeps the scroll position');
+  }
+
+  {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc);
+    ctx.runtime.setListContinuationEnabled(true);
+    const long = makeLong('前文\n- ');
+    const area = addTextarea(doc, long);
+    doc.execCommand = (command, ui, value) => {
+      if (command !== 'insertText') return false;
+      area.value = value;
+      area.selectionStart = area.selectionEnd = value.length;
+      area.scrollTop = 0;
+      return true;
+    };
+    area.scrollTop = 160;
+    const event = shiftEnter(area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+    assert.equal(area.value, long + '\n');
+    assert.equal(area.scrollTop, 160, 'newline-only insertion keeps the scroll position');
+  }
+});
+
+test('list continuation scrolls to the new caret when the textarea was already at the bottom', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  area.clientHeight = 100;
+  area.scrollHeight = 500;
+  area.scrollTop = 400;
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    area.value = value;
+    area.selectionStart = area.selectionEnd = value.length;
+    area.scrollHeight = 540;
+    area.scrollTop = 0;
+    return true;
+  };
+  const event = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+  assert.equal(area.value, '- item\n- ');
+  assert.equal(area.scrollTop, 440, 'a bottom-scrolled textarea follows the new final line');
+});
+
+test('list continuation preserves contenteditable scroll position across full replacement', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const composer = doc.querySelector('[data-hatch-composer-root]');
+  const editable = h('div', { contenteditable: 'true' }, ['- item']);
+  composer.appendChild(editable);
+  const textNode = editable.childNodes[0];
+  let caretRange = {
+    startContainer: textNode,
+    startOffset: 6,
+    collapsed: true,
+    setStart(node, offset) { this.startContainer = node; this.startOffset = offset; this.collapsed = true; },
+    cloneRange() { return this; },
+    toString() { return ''; }
+  };
+  ctx.fakeWindow.getSelection = () => ({
+    rangeCount: 1,
+    isCollapsed: true,
+    getRangeAt: () => caretRange,
+    removeAllRanges() {},
+    addRange(range) { if (range) caretRange = range; },
+    modify() {}
+  });
+  doc.createRange = () => ({
+    startContainer: null,
+    startOffset: 0,
+    selectNodeContents() {},
+    collapse() {},
+    setStart(node, offset) { this.startContainer = node; this.startOffset = offset; },
+    cloneRange() { return this; },
+    toString() { return ''; }
+  });
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    textNode.nodeValue = value;
+    editable.scrollTop = 0;
+    caretRange = {
+      startContainer: textNode,
+      startOffset: value.length,
+      collapsed: true,
+      setStart(node, offset) { this.startContainer = node; this.startOffset = offset; },
+      cloneRange() { return this; },
+      toString() { return ''; }
+    };
+    return true;
+  };
+  editable.scrollTop = 260;
+  const event = shiftEnter(editable);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+  assert.equal(editable.textContent, '- item\n- ');
+  assert.equal(editable.scrollTop, 260, 'contenteditable keeps its scroll position');
+});
+
+test('prompt history full replacement preserves textarea scroll position', () => {
+  const doc = twoEntryDoc();
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const area = addHistoryArea(doc, 'my draft');
+  area.scrollTop = 150;
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    area.value = value;
+    area.selectionStart = area.selectionEnd = value.length;
+    area.scrollTop = 0;
+    return true;
+  };
+  const event = keyEvent('ArrowUp', area);
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(event), true);
+  assert.equal(area.value, 'beta');
+  assert.equal(area.scrollTop, 150, 'history replacement keeps the scroll position');
+});
+
+test('textarea scrolls to keep the caret line visible near the lower limit', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const lines = Array.from({ length: 40 }, (_, index) => '- item ' + index);
+  const area = addTextarea(doc, lines.join('\n'));
+  area.selectionStart = area.selectionEnd = area.value.length;
+  area.clientHeight = 100;
+  area.scrollHeight = 900;
+  area.scrollTop = 300;
+  const originalCreate = doc.createElement.bind(doc);
+  doc.createElement = (tag) => {
+    const node = originalCreate(tag);
+    const lower = String(tag).toLowerCase();
+    if (lower === 'div') {
+      node.style = {};
+      node.getBoundingClientRect = () => ({ top: 0, height: 900, width: 300 });
+    } else if (lower === 'span') {
+      node.getBoundingClientRect = () => {
+        const mirror = node.parentElement;
+        const before = mirror ? mirror.textContent : '';
+        const lineIndex = (before.match(/\n/g) || []).length;
+        return { top: 10 + lineIndex * 20, height: 20, width: 1 };
+      };
+    }
+    return node;
+  };
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    area.value = value;
+    area.selectionStart = area.selectionEnd = value.length;
+    area.scrollTop = 0;
+    return true;
+  };
+  const event = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+  assert.equal(area.value, lines.join('\n') + '\n- ');
+  assert.equal(area.scrollTop, 730, 'scroll follows the new line without jumping to the top');
+  assert.equal(area.scrollTop + area.clientHeight >= 830, true);
+});
+
+test('textarea preserves the view when the caret line is already visible', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const lines = Array.from({ length: 40 }, (_, index) => '- item ' + index);
+  const area = addTextarea(doc, lines.join('\n'));
+  area.selectionStart = area.selectionEnd = area.value.length;
+  area.clientHeight = 100;
+  area.scrollHeight = 900;
+  area.scrollTop = 740;
+  const originalCreate = doc.createElement.bind(doc);
+  doc.createElement = (tag) => {
+    const node = originalCreate(tag);
+    const lower = String(tag).toLowerCase();
+    if (lower === 'div') {
+      node.style = {};
+      node.getBoundingClientRect = () => ({ top: 0, height: 900, width: 300 });
+    } else if (lower === 'span') {
+      node.getBoundingClientRect = () => {
+        const mirror = node.parentElement;
+        const before = mirror ? mirror.textContent : '';
+        const lineIndex = (before.match(/\n/g) || []).length;
+        return { top: 10 + lineIndex * 20, height: 20, width: 1 };
+      };
+    }
+    return node;
+  };
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    area.value = value;
+    area.selectionStart = area.selectionEnd = value.length;
+    area.scrollTop = 0;
+    return true;
+  };
+  const event = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+  assert.equal(area.scrollTop, 740, 'an already visible caret does not move the view');
+});
+
+test('contenteditable scrolls only enough to bring an off-screen caret into view', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const composer = doc.querySelector('[data-hatch-composer-root]');
+  const editable = h('div', { contenteditable: 'true' }, ['- item']);
+  composer.appendChild(editable);
+  editable.clientHeight = 120;
+  editable.scrollHeight = 500;
+  editable.scrollTop = 100;
+  editable.getBoundingClientRect = () => ({ top: 0, height: 120, width: 300 });
+  const textNode = editable.childNodes[0];
+  let caretRange = {
+    startContainer: textNode,
+    startOffset: 6,
+    collapsed: true,
+    setStart(node, offset) { this.startContainer = node; this.startOffset = offset; this.collapsed = true; },
+    cloneRange() { return this; },
+    getBoundingClientRect() { return { top: 140, bottom: 160, height: 20, width: 0 }; },
+    toString() { return ''; }
+  };
+  ctx.fakeWindow.getSelection = () => ({
+    rangeCount: 1,
+    isCollapsed: true,
+    getRangeAt: () => caretRange,
+    removeAllRanges() {},
+    addRange(range) { if (range) caretRange = range; },
+    modify() {}
+  });
+  doc.createRange = () => ({
+    startContainer: null,
+    startOffset: 0,
+    selectNodeContents() {},
+    collapse() {},
+    setStart(node, offset) { this.startContainer = node; this.startOffset = offset; },
+    cloneRange() { return this; },
+    getBoundingClientRect() { return { top: 140, bottom: 160, height: 20, width: 0 }; },
+    toString() { return ''; }
+  });
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    textNode.nodeValue = value;
+    editable.scrollTop = 0;
+    caretRange = {
+      startContainer: textNode,
+      startOffset: value.length,
+      collapsed: true,
+      setStart(node, offset) { this.startContainer = node; this.startOffset = offset; },
+      cloneRange() { return this; },
+      getBoundingClientRect() { return { top: 140, bottom: 160, height: 20, width: 0 }; },
+      toString() { return ''; }
+    };
+    return true;
+  };
+  const event = shiftEnter(editable);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+  assert.equal(editable.textContent, '- item\n- ');
+  assert.equal(editable.scrollTop, 144, 'contenteditable adjusts by the off-screen delta only');
+});
+
+/* Scroll follow-up review regressions */
+
+function installLineMirrorGeometry(doc) {
+  const originalCreate = doc.createElement.bind(doc);
+  doc.createElement = (tag) => {
+    const node = originalCreate(tag);
+    const lower = String(tag).toLowerCase();
+    if (lower === 'div') {
+      node.style = {};
+      node.getBoundingClientRect = () => ({ top: 0, height: 900, width: 300 });
+    } else if (lower === 'span') {
+      node.getBoundingClientRect = () => {
+        const mirror = node.parentElement;
+        const before = mirror ? mirror.textContent : '';
+        const lineIndex = (before.match(/\n/g) || []).length;
+        return { top: lineIndex * 20, height: 20, width: 1 };
+      };
+    }
+    return node;
+  };
+}
+
+function setupContentEditable(doc, ctx, options) {
+  const opts = options || {};
+  const composer = doc.querySelector('[data-hatch-composer-root]');
+  const editable = h('div', { contenteditable: 'true' }, ['- item']);
+  composer.appendChild(editable);
+  const textNode = editable.childNodes[0];
+  const makeRange = (container) => ({
+    startContainer: container,
+    startOffset: 6,
+    collapsed: true,
+    setStart(node, offset) { this.startContainer = node; this.startOffset = offset; this.collapsed = true; },
+    cloneRange() { return this; },
+    getBoundingClientRect() {
+      return typeof opts.caretRect === 'function' ? opts.caretRect() : opts.caretRect;
+    },
+    toString() { return ''; }
+  });
+  let caretRange = makeRange(textNode);
+  const outsideNode = h('div', {});
+  const outsideRange = makeRange(outsideNode);
+  const selection = {
+    rangeCount: 1,
+    isCollapsed: true,
+    getRangeAt: () => caretRange,
+    removeAllRanges() {},
+    addRange(range) {
+      if (opts.keepSelectionOutside) return;
+      if (range) caretRange = range;
+    },
+    modify() {}
+  };
+  ctx.fakeWindow.getSelection = () => selection;
+  doc.createRange = () => {
+    const range = makeRange(null);
+    range.selectNodeContents = () => {};
+    range.collapse = () => {};
+    return range;
+  };
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    textNode.nodeValue = value;
+    if (opts.resetScroll) editable.scrollTop = 0;
+    if (opts.keepSelectionOutside) {
+      caretRange = outsideRange;
+    } else {
+      const next = makeRange(textNode);
+      next.startOffset = value.length;
+      caretRange = next;
+    }
+    return true;
+  };
+  return { editable, textNode };
+}
+
+test('contenteditable caret follow keeps viewport coordinates for page scrolling elements', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const page = h('div', {});
+  page.clientHeight = 900;
+  page.scrollHeight = 2000;
+  page.scrollTop = 500;
+  page.getBoundingClientRect = () => ({ top: -500, height: 900, width: 1200 });
+  doc.scrollingElement = page;
+  const { editable } = setupContentEditable(doc, ctx, {
+    resetScroll: false,
+    caretRect: { top: 700, bottom: 720, height: 20, width: 0 }
+  });
+  const event = shiftEnter(editable);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+  assert.equal(editable.textContent, '- item\n- ');
+  assert.equal(page.scrollTop, 500, 'a visible caret does not jump the page');
+});
+
+test('contenteditable caret follow ignores a zero-height collapsed caret rect', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const { editable } = setupContentEditable(doc, ctx, {
+    resetScroll: true,
+    caretRect: { top: 0, bottom: 0, height: 0, width: 0 }
+  });
+  editable.clientHeight = 120;
+  editable.scrollHeight = 500;
+  editable.scrollTop = 100;
+  editable.getBoundingClientRect = () => ({ top: 100, height: 120, width: 300 });
+  const event = shiftEnter(editable);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+  assert.equal(editable.scrollTop, 100, 'a zero rect does not jump to the top');
+});
+
+test('contenteditable caret follow skips adjustments when selection is outside the editable', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const { editable } = setupContentEditable(doc, ctx, {
+    resetScroll: true,
+    keepSelectionOutside: true,
+    caretRect: { top: 140, bottom: 160, height: 20, width: 0 }
+  });
+  editable.clientHeight = 120;
+  editable.scrollHeight = 500;
+  editable.scrollTop = 100;
+  editable.getBoundingClientRect = () => ({ top: 0, height: 120, width: 300 });
+  const event = shiftEnter(editable);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+  assert.equal(editable.scrollTop, 100, 'selection outside the editable does not move its scroll');
+});
+
+test('prompt history short draft to long history replacement keeps the end caret visible', () => {
+  const long = Array.from({ length: 41 }, (_, index) => 'history line ' + index).join('\n');
+  const doc = buildMuseDom({
+    messages: [
+      { id: 'u1', role: 'user', text: 'alpha' },
+      { id: 'u2', role: 'user', text: long }
+    ]
+  });
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const composer = doc.querySelector('[data-hatch-composer-root]');
+  const area = h('textarea', {});
+  area.value = 'short draft';
+  area.selectionStart = 0;
+  area.selectionEnd = 0;
+  composer.appendChild(area);
+  installLineMirrorGeometry(doc);
+  area.clientHeight = 100;
+  area.scrollHeight = 100;
+  area.scrollTop = 0;
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    area.value = value;
+    area.selectionStart = area.selectionEnd = value.length;
+    area.scrollHeight = 900;
+    area.scrollTop = 0;
+    return true;
+  };
+  const event = keyEvent('ArrowUp', area);
+  assert.equal(ctx.runtime.onPromptHistoryKeyDown(event), true);
+  assert.equal(area.value, long);
+  assert.equal(area.scrollTop + area.clientHeight >= 820, true,
+    'the replaced history text shows the end caret line');
+});
+
+test('textarea keeps the new marker visible when scrolled up with the caret line at the bottom edge', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const lines = Array.from({ length: 40 }, (_, index) => '- item ' + index);
+  const area = addTextarea(doc, lines.join('\n'));
+  area.selectionStart = area.selectionEnd = area.value.length;
+  area.clientHeight = 100;
+  area.scrollHeight = 900;
+  area.scrollTop = 710;
+  installLineMirrorGeometry(doc);
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    area.value = value;
+    area.selectionStart = area.selectionEnd = value.length;
+    area.scrollTop = 0;
+    return true;
+  };
+  const event = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+  assert.equal(area.value, lines.join('\n') + '\n- ');
+  assert.equal(area.scrollTop + area.clientHeight >= 820, true,
+    'the newly inserted marker line is visible after restore');
+});
+
+test('auto-growing textarea scrolls its ancestor container to show the new marker', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const composer = doc.querySelector('[data-hatch-composer-root]');
+  const ancestor = h('div', {});
+  composer.appendChild(ancestor);
+  const lines = Array.from({ length: 40 }, (_, index) => '- item ' + index);
+  const area = h('textarea', {});
+  area.value = lines.join('\n');
+  area.selectionStart = area.selectionEnd = area.value.length;
+  ancestor.appendChild(area);
+  installLineMirrorGeometry(doc);
+  ancestor.clientHeight = 100;
+  ancestor.scrollHeight = 900;
+  ancestor.scrollTop = 300;
+  ancestor.getBoundingClientRect = () => ({ top: 0, height: 100, width: 300 });
+  area.clientHeight = 820;
+  area.scrollHeight = 820;
+  area.scrollTop = 0;
+  area.getBoundingClientRect = () => ({ top: -ancestor.scrollTop, height: 820, width: 300 });
+  doc.execCommand = (command, ui, value) => {
+    if (command !== 'insertText') return false;
+    area.value = value;
+    area.selectionStart = area.selectionEnd = value.length;
+    area.scrollTop = 0;
+    return true;
+  };
+  const event = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+  assert.equal(area.value, lines.join('\n') + '\n- ');
+  assert.ok(ancestor.scrollTop >= 720,
+    'ancestor scroll follows the new line instead of leaving it hidden');
+});
+
+test('contenteditable caret follow scrolls an ancestor container and skips when visible', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const composer = doc.querySelector('[data-hatch-composer-root]');
+  const ancestor = h('div', {});
+  composer.appendChild(ancestor);
+  const { editable } = setupContentEditable(doc, ctx, {
+    resetScroll: false,
+    caretRect: () => ({ top: 300 - ancestor.scrollTop, bottom: 320 - ancestor.scrollTop, height: 20, width: 0 })
+  });
+  ancestor.appendChild(editable);
+  editable.clientHeight = 500;
+  editable.scrollHeight = 500;
+  ancestor.clientHeight = 100;
+  ancestor.scrollHeight = 500;
+  ancestor.scrollTop = 0;
+  ancestor.getBoundingClientRect = () => ({ top: 0, height: 100, width: 300 });
+  const event = shiftEnter(editable);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+  assert.ok(ancestor.scrollTop > 0, 'ancestor scrolls to show the caret');
+  assert.ok(320 - ancestor.scrollTop <= 100, 'caret ends inside the ancestor viewport');
+});
+
+test('contenteditable caret follow scrolls up and leaves visible carets untouched', () => {
+  {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc);
+    ctx.runtime.setListContinuationEnabled(true);
+    let edit = null;
+    const { editable } = setupContentEditable(doc, ctx, {
+      resetScroll: true,
+      caretRect: () => ({ top: 180 - edit.scrollTop, bottom: 200 - edit.scrollTop, height: 20, width: 0 })
+    });
+    edit = editable;
+    editable.clientHeight = 120;
+    editable.scrollHeight = 500;
+    editable.scrollTop = 200;
+    editable.getBoundingClientRect = () => ({ top: 0, height: 120, width: 300 });
+    const event = shiftEnter(editable);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+    assert.ok(editable.scrollTop < 200, 'caret above the viewport scrolls up');
+    assert.ok(180 - editable.scrollTop >= 0, 'caret ends inside the editable viewport');
+  }
+  {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc);
+    ctx.runtime.setListContinuationEnabled(true);
+    const { editable } = setupContentEditable(doc, ctx, {
+      resetScroll: true,
+      caretRect: { top: 40, bottom: 60, height: 20, width: 0 }
+    });
+    editable.clientHeight = 120;
+    editable.scrollHeight = 500;
+    editable.scrollTop = 100;
+    editable.getBoundingClientRect = () => ({ top: 0, height: 120, width: 300 });
+    const event = shiftEnter(editable);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+    assert.equal(editable.scrollTop, 100, 'a caret already inside the viewport does not scroll');
+  }
+});
+
+test('async restore uses the pre-operation scroll state when the page jumped meanwhile', () => {
+  withFakeListTimers((timers) => {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc, { checkpointDelaysMs: [20, 40] });
+    ctx.runtime.setListContinuationEnabled(true);
+    const area = addTextarea(doc, '- item');
+    stubTextareaExec(doc, area);
+    area.clientHeight = 100;
+    area.scrollHeight = 900;
+    area.scrollTop = 730;
+    const event = shiftEnter(area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+    assert.equal(area.value, '- item\n- ');
+    area.value = '';
+    area.selectionStart = area.selectionEnd = 0;
+    area.scrollTop = 0;
+    timers[0].fn();
+    assert.equal(area.value, '- item\n- ', 'the expected form is restored');
+    assert.ok(area.scrollTop >= 730,
+      'async restore returns to the pre-operation scroll position instead of the jumped one');
+  });
+});
+
+test('scroll capture exceptions do not interrupt list continuation', () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc);
+  ctx.runtime.setListContinuationEnabled(true);
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+  Object.defineProperty(area, 'scrollTop', {
+    configurable: true,
+    get() { throw new Error('scrollTop unavailable'); },
+    set() {}
+  });
+  const event = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
+  assert.equal(area.value, '- item\n- ');
+});
