@@ -1692,9 +1692,87 @@
       };
     }
 
+    function captureEditableScroll(el) {
+      const states = [];
+      const seen = [];
+      const add = (node) => {
+        if (!node || node.nodeType !== 1 || seen.indexOf(node) !== -1) return;
+        seen.push(node);
+        const hasTop = typeof node.scrollTop === 'number';
+        const hasLeft = typeof node.scrollLeft === 'number';
+        if (!hasTop && !hasLeft) return;
+        const top = hasTop ? node.scrollTop : 0;
+        const left = hasLeft ? node.scrollLeft : 0;
+        const clientHeight = typeof node.clientHeight === 'number' ? node.clientHeight : null;
+        const scrollHeight = typeof node.scrollHeight === 'number' ? node.scrollHeight : null;
+        const atBottom = !!(clientHeight !== null && scrollHeight !== null
+          && scrollHeight > clientHeight && top + clientHeight >= scrollHeight - 2);
+        states.push({ node, scrollTop: top, scrollLeft: left, clientHeight, scrollHeight, atBottom });
+      };
+      add(el);
+      let parent = el && el.parentElement;
+      while (parent) {
+        add(parent);
+        if (parent === doc.body || parent === doc.documentElement) break;
+        parent = parent.parentElement;
+      }
+      if (doc && doc.scrollingElement) add(doc.scrollingElement);
+      return states;
+    }
+
+    function restoreEditableScroll(el, states, followCaret) {
+      if (!Array.isArray(states) || states.length === 0) return;
+      for (const state of states) {
+        try {
+          if (typeof state.node.scrollTop === 'number') state.node.scrollTop = state.scrollTop;
+          if (typeof state.node.scrollLeft === 'number') state.node.scrollLeft = state.scrollLeft;
+        } catch (err) { /* ignore */ }
+      }
+      if (!followCaret) return;
+      const tag = (el && el.tagName) || '';
+      if (tag === 'TEXTAREA' || tag === 'INPUT') {
+        const own = states.find((state) => state.node === el);
+        if (!own || !own.atBottom) return;
+        const len = String(el.value == null ? '' : el.value).length;
+        const caret = typeof el.selectionStart === 'number' ? el.selectionStart : len;
+        if (caret < len - 1) return;
+        if (typeof el.scrollHeight === 'number' && typeof el.clientHeight === 'number'
+          && el.scrollHeight > el.clientHeight) {
+          try { el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight); } catch (err) { /* ignore */ }
+        }
+        return;
+      }
+      try {
+        const selection = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
+        if (!selection || !selection.rangeCount) return;
+        const range = selection.getRangeAt(0);
+        if (!range || typeof range.getBoundingClientRect !== 'function') return;
+        const caretRect = range.getBoundingClientRect();
+        if (!caretRect || typeof caretRect.top !== 'number' || !isFinite(caretRect.top)) return;
+        for (const state of states) {
+          const node = state.node;
+          const clientHeight = typeof node.clientHeight === 'number' ? node.clientHeight : 0;
+          const scrollHeight = typeof node.scrollHeight === 'number' ? node.scrollHeight : 0;
+          if (clientHeight <= 0 || scrollHeight <= clientHeight) continue;
+          if (typeof node.getBoundingClientRect !== 'function') continue;
+          const box = node.getBoundingClientRect();
+          if (!box || typeof box.top !== 'number' || !isFinite(box.top)) continue;
+          const visibleTop = box.top;
+          const visibleBottom = box.top + clientHeight;
+          const caretBottom = typeof caretRect.bottom === 'number' ? caretRect.bottom : caretRect.top;
+          if (caretBottom > visibleBottom) {
+            node.scrollTop += caretBottom - visibleBottom + 4;
+          } else if (caretRect.top < visibleTop) {
+            node.scrollTop = Math.max(0, node.scrollTop - (visibleTop - caretRect.top + 4));
+          }
+        }
+      } catch (err) { /* ignore */ }
+    }
+
     function setEditableTextDetailed(el, text) {
       const previous = readEditableText(el);
       const previousInserting = runtime.promptInserting;
+      const scrollStates = captureEditableScroll(el);
       let ok = false;
       let readbackEmpty = false;
       let readbackLength = null;
@@ -1721,6 +1799,7 @@
         try { rawSetEditableText(el, previous); } catch (err) { /* ignore */ }
         finally { runtime.promptInserting = restoreInserting; }
       }
+      restoreEditableScroll(el, scrollStates, ok);
       return { ok, readbackEmpty, readbackLength, readbackCaret, execResult };
     }
 
@@ -2682,6 +2761,7 @@
     }
 
     function restoreListDraft(el, draftText, caret, strictNewline) {
+      const scrollStates = captureEditableScroll(el);
       let restored = false;
       try { restored = setEditableText(el, draftText); } catch (err) { restored = false; }
       if (restored && strictNewline) {
@@ -2701,6 +2781,7 @@
         } catch (err) { restored = false; }
       }
       if (restored) placeCaretAtOffset(el, caret);
+      restoreEditableScroll(el, scrollStates, restored);
       return restored;
     }
 
@@ -3343,6 +3424,7 @@
           restored: null,
           reason: 'whole-replace-pending'
         });
+        const scrollStates = captureEditableScroll(editable);
         const expectedFinal = draftText.slice(0, info.caret) + plan.insert + draftText.slice(info.caret);
         const finalCaret = info.caret + plan.insert.length;
         let writeResult = {
@@ -3381,9 +3463,11 @@
             let reason;
             if (unchanged) {
               placeCaretAtOffset(editable, info.caret);
+              restoreEditableScroll(editable, scrollStates, true);
               reason = 'newline-unchanged';
             } else {
               restored = restoreListDraft(editable, draftText, info.caret, true);
+              restoreEditableScroll(editable, scrollStates, restored);
               reason = restored ? 'newline-sync-restored' : 'newline-sync-restore-failed';
             }
             addListContinuationCheckpoint(attempt.id, {
@@ -3420,6 +3504,7 @@
             return false;
           }
           const restored = restoreListDraft(editable, draftText, info.caret);
+          restoreEditableScroll(editable, scrollStates, restored);
           const reason = restored ? 'whole-replace-sync-restored' : 'whole-replace-sync-restore-failed';
           addListContinuationCheckpoint(attempt.id, {
             at: now(),
@@ -3452,6 +3537,7 @@
           return true;
         }
         placeCaretAtOffset(editable, finalCaret);
+        restoreEditableScroll(editable, scrollStates, true);
         clearListContinuationFailure(attempt.id, editable);
         updateListContinuationAttempt(attempt, Object.assign({}, attemptMetrics, {
           sync: 'sync-match',
@@ -3503,6 +3589,7 @@
         reason: 'exec-delete-pending'
       });
       const expected = listContinuationExpectedText(info, plan);
+      const exitScrollStates = captureEditableScroll(editable);
       const ok = execDeleteBefore(editable, info.caret, plan.deleteBefore);
       const actual = readEditableText(editable);
       const matched = ok && normalizeForComparison(actual) === normalizeForComparison(expected);
@@ -3548,6 +3635,7 @@
             restored,
             reason
           });
+          restoreEditableScroll(editable, exitScrollStates, restored);
           captureListUserEdit(editable);
           if (!restored) {
             preventPromptEvent(event);
@@ -3556,6 +3644,7 @@
           return false;
         }
         placeCaretAtOffset(editable, info.caret);
+        restoreEditableScroll(editable, exitScrollStates, true);
         addListContinuationCheckpoint(attempt.id, {
           at: now(),
           checkpoint: 'cp-sync',
@@ -3585,6 +3674,7 @@
         captureListUserEdit(editable);
         return false;
       }
+      restoreEditableScroll(editable, exitScrollStates, true);
       clearListContinuationFailure(attempt.id, editable);
       updateListContinuationAttempt(attempt, Object.assign({}, attemptMetrics, {
         sync: 'sync-match',
