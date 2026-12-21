@@ -34,7 +34,7 @@
   function maskValue(value, options, depth) {
     const opts = options || {};
     const level = typeof depth === 'number' ? depth : 0;
-    if (level > 5) return '<depth>';
+    if (level > 8) return '<depth>';
     if (value === null || value === undefined) return value;
     const type = typeof value;
     if (type === 'number' || type === 'boolean') {

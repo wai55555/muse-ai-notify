@@ -1123,6 +1123,23 @@
       };
     }
 
+    function sanitizeListContinuationCheckpoint(raw) {
+      if (!raw || typeof raw !== 'object') return null;
+      const num = (v) => (typeof v === 'number' && isFinite(v) ? v : null);
+      const code = (v, allowed) => (typeof v === 'string' && allowed.indexOf(v) !== -1 ? v : null);
+      return {
+        at: num(raw.at),
+        checkpoint: typeof raw.checkpoint === 'string' && /^cp-[a-z0-9-]+$/.test(raw.checkpoint)
+          ? raw.checkpoint : null,
+        result: code(raw.result, ['cp-match', 'cp-empty', 'cp-mismatch', 'cp-user-edit', 'cp-skipped']),
+        readbackLength: num(raw.readbackLength),
+        expectedLength: num(raw.expectedLength),
+        restored: typeof raw.restored === 'boolean' ? raw.restored : null,
+        editSignal: code(raw.editSignal, ['edit-prefix', 'edit-input', 'edit-none']),
+        reason: typeof raw.reason === 'string' && /^[a-z][a-z0-9-]*$/.test(raw.reason) ? raw.reason : null
+      };
+    }
+
     function sanitizeListContinuationAttempt(raw) {
       if (!raw || typeof raw !== 'object') return null;
       const num = (v) => (typeof v === 'number' && isFinite(v) ? v : null);
@@ -1144,8 +1161,18 @@
         caret: num(raw.caret),
         restored: typeof raw.restored === 'boolean' ? raw.restored : null,
         autoDisabled: raw.autoDisabled === true,
-        reason: typeof raw.reason === 'string' && /^[a-z][a-z0-9-]*$/.test(raw.reason) ? raw.reason : null
+        reason: typeof raw.reason === 'string' && /^[a-z][a-z0-9-]*$/.test(raw.reason) ? raw.reason : null,
+        stopReason: typeof raw.stopReason === 'string' && /^[a-z][a-z0-9-]*$/.test(raw.stopReason)
+          ? raw.stopReason : null,
+        checkpoints: Array.isArray(raw.checkpoints)
+          ? raw.checkpoints.slice(0, 10).map(sanitizeListContinuationCheckpoint).filter(Boolean)
+          : []
       };
+    }
+
+    function sanitizeListContinuationAttempts(raw) {
+      if (!Array.isArray(raw)) return [];
+      return raw.slice(-5).map(sanitizeListContinuationAttempt).filter(Boolean).slice(-5);
     }
 
     async function handleSnapshot(tabId, snap) {
@@ -1168,6 +1195,7 @@
           ? snap.listContinuationAutoDisabled : null,
         listContinuationFailure: sanitizeListContinuationFailure(snap.listContinuationFailure),
         listContinuationAttempt: sanitizeListContinuationAttempt(snap.listContinuationAttempt),
+        listContinuationAttempts: sanitizeListContinuationAttempts(snap.listContinuationAttempts),
         displayLineCheck: sanitizeDisplayLineCheck(snap.displayLineCheck)
       };
       noteGeneration(tabId, pushGeneration.generation);
@@ -2353,6 +2381,7 @@
               listContinuationAutoDisabled: meta ? meta.listContinuationAutoDisabled : null,
               listContinuationFailure: meta ? (meta.listContinuationFailure || null) : null,
               listContinuationAttempt: meta ? (meta.listContinuationAttempt || null) : null,
+              listContinuationAttempts: meta ? (meta.listContinuationAttempts || []) : [],
               displayLineCheck: meta ? (meta.displayLineCheck || null) : null
             };
           });

@@ -191,6 +191,16 @@ Phase 0 のうち fake DOM で確認できた項目と、実機確認が残る�
 | O-2 | `1. 項目` の行末で Shift+Enter を押す | 既定の改行は止まり、本文が `1. 項目` のまま次行へ `2. ` が入る（`1. 項目\n2. `）。カーソルはマーカー直後にあり、本文は消えない | 未確認 |
 | O-3 | 失敗時（空化・検証不一致・自動無効化を含む）に popup の「診断をコピー」を押し、コピーした JSON を確認する | `tabs[].listContinuationAttempt` に直近試行の `at`、`plan`（`plan-continue` / `plan-exit` / `plan-none`）、`route`（`whole-replace` / `exec-delete` / `none`）、`sync`（`sync-match` / `sync-empty` / `sync-mismatch` / `sync-not-run`）、`async`（`async-match` / `async-empty` / `async-mismatch` / `async-not-run` / `async-skipped`）、`restored`、`autoDisabled`、`reason` が入る。設定 OFF・自動無効化中・plan なしでは理由コードが `feature-off` / `auto-disabled` / `no-plan` になる。本文（下書き・履歴）は含まれない。`generatedAt` と `tabs[].snapshotAt` の差でスナップショットの鮮度を確認できる | 未確認 |
 
+## P. リスト継続 遅延空化の多段検証と復元（v1.3.5）
+
+実 muse.ai での確認項目。**すべて未確認（実機未実施）**。確認は利用者が行う。
+
+| # | 検証項目 | 期待 | 結果 |
+|---|---|---|---|
+| P-1 | `- 項目` の行末で Shift+Enter を押し、その後 5 秒以上待って本文を確認する | 入力欄に `- 項目\n- ` が保持され、未入力状態にならない。自動無効化されない | 未確認 |
+| P-2 | `1. 項目` の行末で Shift+Enter を押し、その後 5 秒以上待って本文を確認する | 入力欄に `1. 項目\n2. ` が保持され、未入力状態にならない。自動無効化されない | 未確認 |
+| P-3 | 空化・不一致・自動無効化などの失敗時に popup の「診断をコピー」を押し、コピーした JSON を確認する | `tabs[].listContinuationAttempts` に直近 5 件までの試行が入り、各試行の `checkpoints` に `cp-sync` / `cp-300ms` / `cp-1000ms` / `cp-2000ms` / `cp-5000ms` の時刻・結果（`cp-match` / `cp-empty` / `cp-mismatch` / `cp-user-edit` / `cp-skipped`）・読み戻し長・`editSignal`・復元結果・理由コードが入る。会話切替・送信検知・入力欄差し替え時は `stopReason` に理由コードが入る。本文（下書き・履歴）は含まれない | 未確認 |
+
 ## 記録
 
 ```
