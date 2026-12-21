@@ -22,7 +22,7 @@ const cases = [
   ['  - 子項目|', { type: 'continue', insert: '\n  - ' }],
   ['- [x] 完了|', { type: 'continue', insert: '\n- [ ] ' }],
   ['- [X] 完了|', { type: 'continue', insert: '\n- [ ] ' }],
-  ['- |', { type: 'exit', deleteBefore: 2 }],
+  ['- |', { type: 'continue', insert: '\n' }],
   ['- あ|い', { type: 'continue', insert: '\n- ' }],
   ['---|', null],
   ['***|', null],
@@ -43,11 +43,20 @@ const cases = [
   ['-| 項目', null],
   ['- |項目', { type: 'continue', insert: '\n- ' }],
   ['- | ', null],
-  ['-  |', { type: 'exit', deleteBefore: 3 }],
+  ['-  |', { type: 'continue', insert: '\n' }],
   ['\t- 項目|', null],
   ['  3. 子|', { type: 'continue', insert: '\n  4. ' }],
   ['- a\n- b|', { type: 'continue', insert: '\n- ' }],
-  ['- [x]　完了|', { type: 'continue', insert: '\n- [ ] ' }]
+  ['- [x]　完了|', { type: 'continue', insert: '\n- [ ] ' }],
+  ['- |', { type: 'continue', insert: '\n' }],
+  ['1. |', { type: 'continue', insert: '\n' }],
+  ['1) |', { type: 'continue', insert: '\n' }],
+  ['- [ ] |', { type: 'continue', insert: '\n' }],
+  ['前文\n- |', { type: 'continue', insert: '\n' }],
+  ['前文\n1. |', { type: 'continue', insert: '\n' }],
+  ['- a\n- |', { type: 'exit', deleteBefore: 2 }],
+  ['- a\n- b\n- |', { type: 'exit', deleteBefore: 2 }],
+  ['1. a\n2. |', { type: 'exit', deleteBefore: 3 }]
 ];
 
 test('list continuation planning follows the case table', () => {
