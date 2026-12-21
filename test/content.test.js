@@ -4953,7 +4953,8 @@ test('plan-none attempt record keeps a pending user edit capture for delayed emp
     assert.equal(failure.restored, true);
     assert.equal(ctx.runtime.runtime.listContinuationAttempt.id, noneAttempt.id);
     assert.equal(ctx.runtime.runtime.listContinuationAttempt.plan, 'plan-none');
-    assert.equal(ctx.runtime.runtime.listContinuationAttempt.autoDisabled, true);
+    assert.equal(ctx.runtime.runtime.listContinuationAttempt.autoDisabled, false,
+      'an unrelated plan-none attempt is not marked auto-disabled by an older failure');
   });
 });
 
@@ -5077,7 +5078,7 @@ test('pending capture follows typing after plan-none and restores the latest edi
     const current = ctx.runtime.runtime.listContinuationAttempt;
     assert.equal(current.id, noneAttempt.id);
     assert.equal(current.plan, 'plan-none');
-    assert.equal(current.autoDisabled, true);
+    assert.equal(current.autoDisabled, false);
   });
 });
 
@@ -5653,4 +5654,164 @@ test('the production checkpoint delays remain the five-step schedule and invalid
       assert.equal(timers[0].delay, 300);
     });
   }
+});
+
+/* Follow-up review regression tests: no-capture no-change keys, cross-editable isolation, protected history */
+
+test('continue success without capture restores expected after a no-change editing keydown and empty', async () => {
+  const doc = buildMuseDom({});
+  const ctx = loadContent(doc, { verifyDelayMs: 40 });
+  ctx.runtime.setListContinuationEnabled(true);
+  ctx.runtime.start();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  const area = addTextarea(doc, '- item');
+  stubTextareaExec(doc, area);
+  const entryEvent = shiftEnter(area);
+  assert.equal(ctx.runtime.onListContinuationKeyDown(entryEvent), true);
+  assert.equal(entryEvent.defaultPrevented, true);
+  await new Promise((resolve) => setTimeout(resolve, 8));
+  assert.equal(area.value, '- item\n- ');
+  assert.equal(ctx.runtime.runtime.listUserEdit, null, 'continue success creates no explicit capture');
+  const beforeSeq = ctx.runtime.runtime.listEditableUserSeq.get(area) || 0;
+  area.dispatchEvent(Object.assign({ type: 'keydown' }, keyEvent('Delete', area)));
+  assert.equal(area.value, '- item\n- ', 'the keydown does not change the text');
+  assert.equal((ctx.runtime.runtime.listEditableUserSeq.get(area) || 0) > beforeSeq, true);
+
+  area.value = '';
+  area.selectionStart = area.selectionEnd = 0;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(area.value, '- item\n- ', 'expected is restored without a capture');
+  assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
+  const failure = ctx.runtime.runtime.listContinuationFailure;
+  assert.equal(failure.reason, 'checkpoint-restored-expected');
+  assert.equal(failure.restored, true);
+  const attempt = ctx.runtime.runtime.listContinuationAttempt;
+  assert.equal(attempt.checkpoints.length, 2);
+  assert.equal(attempt.checkpoints[1].result, 'cp-empty');
+  assert.equal(attempt.checkpoints[1].editSignal, 'edit-input');
+  assert.equal(attempt.checkpoints[1].restored, true);
+  ctx.runtime.stop();
+});
+
+test('a later continue success on another editable does not delegate or clear the earlier verification', () => {
+  withFakeListTimers((timers) => {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc, { checkpointDelaysMs: [20, 40] });
+    ctx.runtime.setListContinuationEnabled(true);
+    const areaA = addTextarea(doc, '- alpha');
+    const areaB = addTextarea(doc, '- beta');
+    stubTextareaExec(doc, areaA);
+    const first = shiftEnter(areaA);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(first), true);
+    const attemptA = ctx.runtime.runtime.listContinuationAttempt;
+    areaA.value = '- alpha\n- typed';
+    areaA.selectionStart = areaA.selectionEnd = areaA.value.length;
+    ctx.runtime.onPromptHistoryInput({ target: areaA, inputType: 'insertText', data: 'typed' });
+    assert.equal(ctx.runtime.runtime.listUserEdit.editable, areaA);
+
+    stubTextareaExec(doc, areaB);
+    const second = shiftEnter(areaB);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(second), true);
+    const attemptB = ctx.runtime.runtime.listContinuationAttempt;
+    assert.notEqual(attemptB.id, attemptA.id);
+    assert.equal(timers.length, 2);
+    assert.equal(ctx.runtime.runtime.listUserEdit.editable, areaA,
+      'a continue success on another editable keeps the earlier capture');
+
+    areaA.value = '';
+    areaA.selectionStart = areaA.selectionEnd = 0;
+    timers[0].fn();
+    assert.equal(areaA.value, '- alpha\n- typed', 'the earlier editable verification still restores');
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+    const failure = ctx.runtime.runtime.listContinuationFailure;
+    assert.equal(failure.path, 'list-continue');
+    assert.equal(failure.reason, 'async-user-edit-corrupt-restored');
+    assert.equal(failure.restored, true);
+    assert.equal(attemptA.checkpoints.length, 2);
+    assert.equal(attemptA.checkpoints[1].result, 'cp-empty');
+    assert.equal(attemptA.stopReason, 'async-user-edit-corrupt-restored',
+      'the earlier attempt is not delegated');
+    assert.equal(attemptB.stopReason, null);
+    assert.equal(ctx.runtime.runtime.listContinuationAttempt.id, attemptB.id);
+    assert.equal(attemptB.autoDisabled, false);
+    assert.equal(timers.length, 2, 'the second editable verification remains scheduled');
+  });
+});
+
+test('delegated attempt diagnostics keep readback and edit signals and do not overwrite the reason', () => {
+  withFakeListTimers((timers) => {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc, { checkpointDelaysMs: [20, 40] });
+    ctx.runtime.setListContinuationEnabled(true);
+    const area = addTextarea(doc, '- item');
+    stubTextareaExec(doc, area);
+    const first = shiftEnter(area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(first), true);
+    const attempt1 = ctx.runtime.runtime.listContinuationAttempt;
+    assert.equal(attempt1.reason, 'whole-replace-sync-match');
+
+    area.value = '- item\n- next';
+    area.selectionStart = area.selectionEnd = area.value.length;
+    const second = shiftEnter(area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(second), true);
+    assert.equal(timers.length, 2);
+
+    area.value = '- item\n- next\n- typed';
+    area.selectionStart = area.selectionEnd = area.value.length;
+    ctx.runtime.onPromptHistoryInput({ target: area, inputType: 'insertText', data: 'typed' });
+    const currentTextLength = area.value.length;
+    timers[0].fn();
+    assert.equal(attempt1.stopReason, 'async-skipped-delegated');
+    assert.equal(attempt1.reason, 'whole-replace-sync-match',
+      'delegation does not overwrite the earlier attempt reason');
+    assert.equal(attempt1.checkpoints.length, 2);
+    const delegated = attempt1.checkpoints[1];
+    assert.equal(delegated.result, 'cp-skipped');
+    assert.equal(delegated.reason, 'async-skipped-delegated');
+    assert.equal(delegated.readbackLength, currentTextLength);
+    assert.equal(delegated.editSignal, 'edit-prefix');
+    assert.equal(ctx.runtime.runtime.listUserEdit.attemptId,
+      ctx.runtime.runtime.listContinuationAttempt.id,
+      'delegation does not clear the newer attempt capture');
+  });
+});
+
+test('a new attempt is never self-evicted when five protected attempts fill the history', () => {
+  withFakeListTimers((timers) => {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc, { checkpointDelaysMs: [20, 40] });
+    ctx.runtime.setListContinuationEnabled(true);
+    doc.execCommand = () => false;
+    for (let i = 1; i <= 5; i += 1) {
+      ctx.runtime.setListContinuationEnabled(false);
+      ctx.runtime.setListContinuationEnabled(true);
+      const failedArea = addTextarea(doc, '- fail ' + i);
+      const failedEvent = shiftEnter(failedArea);
+      assert.equal(ctx.runtime.onListContinuationKeyDown(failedEvent), true);
+      const failed = ctx.runtime.runtime.listContinuationAttempt;
+      assert.equal(failed.autoDisabled, true);
+      assert.equal(failed.restored, true);
+    }
+    assert.equal(ctx.runtime.runtime.listContinuationAttempts.length, 5);
+    const oldestId = ctx.runtime.runtime.listContinuationAttempts[0].id;
+
+    ctx.runtime.setListContinuationEnabled(false);
+    ctx.runtime.setListContinuationEnabled(true);
+    const finalArea = addTextarea(doc, '- final');
+    stubTextareaExec(doc, finalArea);
+    const finalEvent = shiftEnter(finalArea);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(finalEvent), true);
+    const current = ctx.runtime.runtime.listContinuationAttempt;
+    assert.notEqual(current.id, oldestId);
+    const history = Array.from(ctx.runtime.runtime.listContinuationAttempts);
+    assert.equal(history.length, 5);
+    assert.equal(history.some((item) => item.id === current.id), true,
+      'the new attempt remains in history');
+    assert.equal(history.some((item) => item.id === oldestId), false,
+      'the oldest protected attempt is replaced when all five are protected');
+    assert.equal(current.checkpoints.length, 1, 'the new attempt checkpoint is recorded');
+    assert.equal(current.checkpoints[0].checkpoint, 'cp-sync');
+    assert.equal(current.checkpoints[0].result, 'cp-match');
+    assert.equal(timers.length, 1);
+  });
 });

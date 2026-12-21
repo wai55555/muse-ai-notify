@@ -60,6 +60,7 @@
       listContinuationAttempts: [],
       listContinuationAttemptSeq: 0,
       listLastContinueAttemptId: 0,
+      listLastContinueByEditable: new WeakMap(),
       listPendingVerifyIds: [],
       listPendingVerifyEditables: {},
       listEditableUserSeq: new WeakMap(),
@@ -352,6 +353,7 @@
       runtime.listPendingVerifyIds = [];
       runtime.listPendingVerifyEditables = {};
       runtime.listEditableUserSeq = new WeakMap();
+      runtime.listLastContinueByEditable = new WeakMap();
       runtime.listUserEdit = null;
       while (listenerCleanups.length > 0) {
         const cleanup = listenerCleanups.pop();
@@ -2780,10 +2782,14 @@
         stopReason: null,
         checkpoints: []
       };
-      runtime.listContinuationAttempts.push(runtime.listContinuationAttempt);
+      const addedAttempt = runtime.listContinuationAttempt;
+      runtime.listContinuationAttempts.push(addedAttempt);
       while (runtime.listContinuationAttempts.length > 5) {
-        const removeIndex = runtime.listContinuationAttempts.findIndex(
-          (item) => !isProtectedListContinuationAttempt(item));
+        let removeIndex = runtime.listContinuationAttempts.findIndex(
+          (item) => item !== addedAttempt && !isProtectedListContinuationAttempt(item));
+        if (removeIndex === -1) {
+          removeIndex = runtime.listContinuationAttempts.findIndex((item) => item !== addedAttempt);
+        }
         if (removeIndex === -1) break;
         runtime.listContinuationAttempts.splice(removeIndex, 1);
       }
@@ -2871,22 +2877,22 @@
     function failListContinuation(details) {
       recordListContinuationFailure(details);
       const failure = runtime.listContinuationFailure;
-      const attempt = runtime.listContinuationAttempt;
-      const attemptMatches = !!(attempt && failure
-        && typeof details.attemptId === 'number' && details.attemptId === attempt.id);
-      if (attemptMatches) {
-        attempt.at = now();
-        attempt.reason = failure.reason;
-        attempt.restored = failure.restored;
-        attempt.autoDisabled = true;
+      const attemptId = details && typeof details.attemptId === 'number' ? details.attemptId : null;
+      let target = attemptId !== null ? findListContinuationAttempt(attemptId) : null;
+      if (!target && attemptId !== null && runtime.listContinuationAttempt
+        && runtime.listContinuationAttempt.id === attemptId) {
+        target = runtime.listContinuationAttempt;
+      }
+      if (!target && attemptId === null) target = runtime.listContinuationAttempt;
+      if (target && failure) {
+        target.at = now();
+        target.reason = failure.reason;
+        target.restored = failure.restored;
+        target.autoDisabled = true;
       }
       if (!runtime.listContinuationDisabled) {
         runtime.listContinuationDisabled = true;
-        if (attemptMatches) attempt.autoDisabled = true;
-        if (attempt && !attemptMatches) {
-          attempt.autoDisabled = true;
-          attempt.at = now();
-        }
+        if (target && failure) target.autoDisabled = true;
         try { sendSnapshot('list-continuation-disabled', true); } catch (err) { /* ignore */ }
       } else {
         try { sendSnapshot('list-continuation-failure', true); } catch (err) { /* ignore */ }
@@ -2932,7 +2938,9 @@
         runtime.listPendingVerifyEditables[state.attemptId] = state.editable;
         if (state.path === 'continue') {
           runtime.listLastContinueAttemptId = state.attemptId;
-          runtime.listUserEdit = null;
+          runtime.listLastContinueByEditable.set(state.editable, state.attemptId);
+          const edit = runtime.listUserEdit;
+          if (edit && edit.editable === state.editable) runtime.listUserEdit = null;
         }
         if (runtime.listPendingVerifyIds.indexOf(state.attemptId) === -1) {
           runtime.listPendingVerifyIds.push(state.attemptId);
@@ -2952,27 +2960,45 @@
       const delay = typeof delays[index] === 'number' ? delays[index] : 0;
       const checkpoint = checkpointLabel(delay);
       const hasOtherPending = runtime.listPendingVerifyIds.some((id) =>
-        typeof id === 'number' && id > state.attemptId);
-      if (hasOtherPending || runtime.listLastContinueAttemptId > state.attemptId) {
+        typeof id === 'number' && id > state.attemptId
+        && runtime.listPendingVerifyEditables[id] === state.editable);
+      const lastContinueForEditable = runtime.listLastContinueByEditable.get(state.editable) || 0;
+      if (hasOtherPending || lastContinueForEditable > state.attemptId) {
         const record = findListContinuationAttempt(state.attemptId);
+        let readbackLength = null;
+        let editSignal = 'edit-none';
+        const edit = runtime.listUserEdit;
+        const hasCapture = !!(edit && edit.editable === state.editable
+          && edit.attemptId === state.attemptId);
+        if (state.editable && isNodeConnected(state.editable)) {
+          try {
+            const actual = readEditableText(state.editable);
+            readbackLength = actual.length;
+            const actualNorm = normalizeForComparison(actual);
+            const expectedNorm = normalizeForComparison(state.expectedFinal);
+            const prefix = !!(expectedNorm && actualNorm.length > expectedNorm.length
+              && actualNorm.indexOf(expectedNorm) === 0);
+            if (prefix) editSignal = 'edit-prefix';
+            else if (hasCapture || editableUserSeq(state.editable) !== state.editableUserSeq) {
+              editSignal = 'edit-input';
+            }
+          } catch (err) { /* ignore */ }
+        }
         if (record) {
           addListContinuationCheckpoint(state.attemptId, {
             at: now(),
             checkpoint,
             result: 'cp-skipped',
-            readbackLength: null,
+            readbackLength,
             expectedLength: state.expectedFinal.length,
             restored: false,
-            editSignal: 'edit-none',
+            editSignal,
             reason: 'async-skipped-delegated'
           });
           record.at = now();
-          record.async = 'async-skipped';
-          record.reason = 'async-skipped-delegated';
           record.stopReason = 'async-skipped-delegated';
         }
-        runtime.listPendingVerifyIds = runtime.listPendingVerifyIds.filter((id) => id !== state.attemptId);
-        delete runtime.listPendingVerifyEditables[state.attemptId];
+        finishListContinuationVerify(state);
         sendListContinuationAttemptSnapshot();
         return;
       }
@@ -3001,8 +3027,14 @@
             stopReason: reason
           });
         } else if (record) {
-          record.async = 'async-skipped';
-          record.reason = reason;
+          updateListContinuationAttempt(record, {
+            async: 'async-skipped',
+            editor: listEditorType(state.editable),
+            caret: currentCaretOffset(state.editable),
+            autoDisabled: runtime.listContinuationDisabled === true,
+            reason,
+            stopReason: reason
+          });
         }
         sendListContinuationAttemptSnapshot();
         finishListContinuationVerify(state);
@@ -3065,24 +3097,18 @@
         reason: null
       });
       const editCorruption = hasEdit && !editExplained;
-      const staleEmptyCorruption = userEdited && !hasEdit && actualEmpty;
-      const plainCorruption = !matchesExact && !prefixMatch && !userEdited && !hasEdit;
-      const corruption = editCorruption || staleEmptyCorruption || plainCorruption;
+      const plainCorruption = !matchesExact && !prefixMatch && !hasEdit
+        && (!userEdited || actualEmpty);
+      const corruption = editCorruption || plainCorruption;
       const asyncCode = actualEmpty ? 'async-empty' : 'async-mismatch';
       const failurePath = state.path === 'exit' ? 'exit' : 'continue';
       const recordOutcome = (fields) => {
         const record = attempt || findListContinuationAttempt(state.attemptId);
         if (record) updateListContinuationAttempt(record, Object.assign({}, metrics, fields));
       };
-      if (editCorruption || staleEmptyCorruption) {
-        let restored = false;
-        let reason;
-        if (hasEdit) {
-          restored = restoreListDraft(state.editable, edit.text, edit.caret);
-          reason = restored ? 'async-user-edit-corrupt-restored' : 'async-user-edit-corrupt-restore-failed';
-        } else {
-          reason = 'async-user-edit-corrupt-unrestored';
-        }
+      if (editCorruption) {
+        const restored = restoreListDraft(state.editable, edit.text, edit.caret);
+        const reason = restored ? 'async-user-edit-corrupt-restored' : 'async-user-edit-corrupt-restore-failed';
         entry.restored = restored;
         entry.reason = reason;
         recordOutcome({
