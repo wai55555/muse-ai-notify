@@ -58,6 +58,8 @@
       listContinuationFailure: null,
       listContinuationAttempt: null,
       listContinuationAttemptSeq: 0,
+      listLastContinueAttemptId: 0,
+      listPendingVerifyIds: [],
       listSendClickSeq: 0,
       listUserEdit: null,
       listUserSeq: 0,
@@ -344,6 +346,7 @@
         try { clearTimeout(timer); } catch (err) { /* ignore */ }
       }
       pendingListTimers.clear();
+      runtime.listPendingVerifyIds = [];
       runtime.listUserEdit = null;
       while (listenerCleanups.length > 0) {
         const cleanup = listenerCleanups.pop();
@@ -2371,7 +2374,10 @@
       const was = runtime.listContinuationEnabled === true;
       runtime.listContinuationEnabled = next;
       if (!next) {
-        runtime.listUserEdit = null;
+        const edit = runtime.listUserEdit;
+        if (!edit || runtime.listPendingVerifyIds.indexOf(edit.attemptId) === -1) {
+          runtime.listUserEdit = null;
+        }
       }
       if (next && !was) {
         runtime.listContinuationDisabled = false;
@@ -2669,7 +2675,12 @@
 
     function recordListContinuationAttempt(details) {
       const data = details || {};
-      runtime.listUserEdit = null;
+      const previousEdit = runtime.listUserEdit;
+      const previousEditPending = !!(previousEdit
+        && runtime.listPendingVerifyIds.indexOf(previousEdit.attemptId) !== -1);
+      if (data.plan === 'plan-continue' || !previousEditPending) {
+        runtime.listUserEdit = null;
+      }
       runtime.listContinuationAttemptSeq += 1;
       runtime.listContinuationAttempt = {
         id: runtime.listContinuationAttemptSeq,
@@ -2691,6 +2702,9 @@
         autoDisabled: runtime.listContinuationDisabled === true,
         reason: data.reason || null
       };
+      if (data.plan === 'plan-continue') {
+        runtime.listLastContinueAttemptId = runtime.listContinuationAttempt.id;
+      }
       return runtime.listContinuationAttempt;
     }
 
@@ -2799,11 +2813,21 @@
     function scheduleAsyncListVerify(state) {
       const listCfg = (cfg && cfg.listContinuation) || {};
       const delay = typeof listCfg.verifyDelayMs === 'number' ? listCfg.verifyDelayMs : 300;
+      if (typeof state.attemptId === 'number'
+        && runtime.listPendingVerifyIds.indexOf(state.attemptId) === -1) {
+        runtime.listPendingVerifyIds.push(state.attemptId);
+      }
       scheduleListTimer(() => verifyContinueAsync(state), delay);
     }
 
     function verifyContinueAsync(state) {
       if (!ensureActive()) return;
+      runtime.listPendingVerifyIds = runtime.listPendingVerifyIds.filter((id) => id !== state.attemptId);
+      const hasNewerPendingVerify = runtime.listPendingVerifyIds.some((id) =>
+        typeof id === 'number' && id > state.attemptId);
+      if (hasNewerPendingVerify || runtime.listLastContinueAttemptId > state.attemptId) {
+        return;
+      }
       if (!runtime.listContinuationEnabled) {
         markListContinuationAsyncSkipped(state, 'async-skipped-feature-off');
         return;
