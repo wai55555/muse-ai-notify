@@ -57,6 +57,7 @@
       listContinuationDisabled: false,
       listContinuationFailure: null,
       listContinuationAttempt: null,
+      listContinuationAttempts: [],
       listContinuationAttemptSeq: 0,
       listLastContinueAttemptId: 0,
       listPendingVerifyIds: [],
@@ -663,7 +664,8 @@
         contentGeneration: typeof runtime.generation === 'number' ? runtime.generation : null,
         listContinuationAutoDisabled: runtime.listContinuationDisabled === true,
         listContinuationFailure: runtime.listContinuationFailure ? Object.assign({}, runtime.listContinuationFailure) : null,
-        listContinuationAttempt: runtime.listContinuationAttempt ? Object.assign({}, runtime.listContinuationAttempt) : null,
+        listContinuationAttempt: cloneListContinuationAttempt(runtime.listContinuationAttempt),
+        listContinuationAttempts: runtime.listContinuationAttempts.map(cloneListContinuationAttempt),
         displayLineCheck: runtime.displayLineDiagnostic ? Object.assign({}, runtime.displayLineDiagnostic) : null,
         composerDetected: !!(dom.queryOne(doc, sel.composerRoot) || dom.queryOne(doc, sel.composerChrome)),
         healthCode: deadShell ? HEALTH_CODE.DEAD_SHELL : (messages.hasLog ? HEALTH_CODE.OK : HEALTH_CODE.SELECTOR_MISSING)
@@ -2682,6 +2684,30 @@
       }
     }
 
+    function cloneListContinuationAttempt(attempt) {
+      if (!attempt) return null;
+      const copy = Object.assign({}, attempt);
+      copy.checkpoints = Array.isArray(attempt.checkpoints)
+        ? attempt.checkpoints.map((entry) => Object.assign({}, entry)) : [];
+      return copy;
+    }
+
+    function findListContinuationAttempt(id) {
+      for (const item of runtime.listContinuationAttempts) {
+        if (item && item.id === id) return item;
+      }
+      return null;
+    }
+
+    function addListContinuationCheckpoint(attemptId, entry) {
+      const record = findListContinuationAttempt(attemptId);
+      if (record) {
+        if (!Array.isArray(record.checkpoints)) record.checkpoints = [];
+        record.checkpoints.push(entry);
+      }
+      return entry;
+    }
+
     function recordListContinuationAttempt(details) {
       const data = details || {};
       const previousEdit = runtime.listUserEdit;
@@ -2709,8 +2735,14 @@
         caret: typeof data.caret === 'number' && isFinite(data.caret) ? data.caret : null,
         restored: typeof data.restored === 'boolean' ? data.restored : null,
         autoDisabled: runtime.listContinuationDisabled === true,
-        reason: data.reason || null
+        reason: data.reason || null,
+        stopReason: null,
+        checkpoints: []
       };
+      runtime.listContinuationAttempts.push(runtime.listContinuationAttempt);
+      if (runtime.listContinuationAttempts.length > 5) {
+        runtime.listContinuationAttempts = runtime.listContinuationAttempts.slice(-5);
+      }
       if (data.plan === 'plan-continue') {
         runtime.listLastContinueAttemptId = runtime.listContinuationAttempt.id;
       }
@@ -2722,7 +2754,7 @@
         || runtime.listContinuationAttempt.id !== attempt.id) return;
       const data = details || {};
       runtime.listContinuationAttempt.at = now();
-      for (const key of ['sync', 'async', 'reason', 'editor']) {
+      for (const key of ['sync', 'async', 'reason', 'editor', 'stopReason']) {
         if (typeof data[key] === 'string') runtime.listContinuationAttempt[key] = data[key];
       }
       for (const key of ['restored', 'execResult']) {
@@ -2819,48 +2851,112 @@
       }
     }
 
-    function scheduleAsyncListVerify(state) {
+    function listContinuationCheckpointDelays() {
       const listCfg = (cfg && cfg.listContinuation) || {};
-      const delay = typeof listCfg.verifyDelayMs === 'number' ? listCfg.verifyDelayMs : 300;
+      if (Array.isArray(listCfg.checkpointDelaysMs)) {
+        return listCfg.checkpointDelaysMs.filter((value) =>
+          typeof value === 'number' && isFinite(value) && value >= 0);
+      }
+      if (typeof listCfg.verifyDelayMs === 'number') return [listCfg.verifyDelayMs];
+      return [300, 1000, 2000, 5000];
+    }
+
+    function checkpointLabel(delay) {
+      return 'cp-' + Math.max(0, Math.round(delay)) + 'ms';
+    }
+
+    function finishListContinuationVerify(state) {
+      runtime.listPendingVerifyIds = runtime.listPendingVerifyIds.filter((id) => id !== state.attemptId);
+      clearListContinuationUserEdit(state);
+    }
+
+    function scheduleListCheckpoint(state) {
+      const delays = listContinuationCheckpointDelays();
+      const index = typeof state.checkpointIndex === 'number' ? state.checkpointIndex : 0;
+      if (index >= delays.length) {
+        finishListContinuationVerify(state);
+        return;
+      }
+      const previous = index === 0 ? 0 : delays[index - 1];
+      const wait = Math.max(0, delays[index] - previous);
+      scheduleListTimer(() => verifyContinueAsync(state, index), wait);
+    }
+
+    function scheduleAsyncListVerify(state) {
       if (typeof state.attemptId === 'number'
         && runtime.listPendingVerifyIds.indexOf(state.attemptId) === -1) {
         runtime.listPendingVerifyIds.push(state.attemptId);
       }
-      scheduleListTimer(() => verifyContinueAsync(state), delay);
+      state.checkpointIndex = 0;
+      state.restoredExpected = state.restoredExpected === true;
+      scheduleListCheckpoint(state);
     }
 
-    function verifyContinueAsync(state) {
+    function verifyContinueAsync(state, checkpointIndex) {
       if (!ensureActive()) return;
-      runtime.listPendingVerifyIds = runtime.listPendingVerifyIds.filter((id) => id !== state.attemptId);
-      const hasNewerPendingVerify = runtime.listPendingVerifyIds.some((id) =>
+      const delays = listContinuationCheckpointDelays();
+      const index = typeof checkpointIndex === 'number'
+        ? checkpointIndex : (state.checkpointIndex || 0);
+      const delay = typeof delays[index] === 'number' ? delays[index] : 0;
+      const checkpoint = checkpointLabel(delay);
+      const hasOtherPending = runtime.listPendingVerifyIds.some((id) =>
         typeof id === 'number' && id > state.attemptId);
-      if (hasNewerPendingVerify || runtime.listLastContinueAttemptId > state.attemptId) {
+      if (hasOtherPending || runtime.listLastContinueAttemptId > state.attemptId) {
+        runtime.listPendingVerifyIds = runtime.listPendingVerifyIds.filter((id) => id !== state.attemptId);
         return;
       }
+      const attempt = currentListContinuationAttempt(state.attemptId);
+      const stopCheckpoint = (reason) => {
+        addListContinuationCheckpoint(state.attemptId, {
+          at: now(),
+          checkpoint,
+          result: 'cp-skipped',
+          readbackLength: null,
+          expectedLength: state.expectedFinal.length,
+          restored: false,
+          editSignal: 'edit-none',
+          reason
+        });
+        const record = findListContinuationAttempt(state.attemptId);
+        if (record) record.stopReason = reason;
+        if (attempt) {
+          if (reason === 'async-skipped-send') runtime.listContinuationFailure = null;
+          updateListContinuationAttempt(attempt, {
+            async: 'async-skipped',
+            editor: listEditorType(state.editable),
+            caret: currentCaretOffset(state.editable),
+            autoDisabled: runtime.listContinuationDisabled === true,
+            reason,
+            stopReason: reason
+          });
+        } else if (record) {
+          record.async = 'async-skipped';
+          record.reason = reason;
+        }
+        sendListContinuationAttemptSnapshot();
+        finishListContinuationVerify(state);
+      };
       if (!runtime.listContinuationEnabled) {
-        markListContinuationAsyncSkipped(state, 'async-skipped-feature-off');
+        stopCheckpoint('async-skipped-feature-off');
         return;
       }
       const currentConv = currentConversationId();
       if (!state.conversationId || !currentConv || state.conversationId !== currentConv) {
-        markListContinuationAsyncSkipped(state, 'async-skipped-conversation');
+        stopCheckpoint('async-skipped-conversation');
         return;
       }
       if (!state.editable || !isNodeConnected(state.editable)
         || !findComposerEditable(state.editable)) {
-        markListContinuationAsyncSkipped(state, 'async-skipped-editor');
+        stopCheckpoint('async-skipped-editor');
         return;
       }
-      const attempt = currentListContinuationAttempt(state.attemptId);
       if (detectUserSend(state) || state.sendClickSeq !== runtime.listSendClickSeq) {
-        if (attempt) runtime.listContinuationFailure = null;
-        markListContinuationAsyncSkipped(state, 'async-skipped-send');
+        stopCheckpoint('async-skipped-send');
         return;
       }
       const actual = readEditableText(state.editable);
       const actualNorm = normalizeForComparison(actual);
       const expectedNorm = normalizeForComparison(state.expectedFinal);
-      const draftNorm = normalizeForComparison(state.draftText);
       const actualEmpty = isEmptyReadback(actual);
       const metrics = {
         editor: listEditorType(state.editable),
@@ -2869,135 +2965,154 @@
         originalLength: state.draftText.length,
         caret: currentCaretOffset(state.editable)
       };
-      const matchesExpected = actualNorm === expectedNorm
-        || !!(expectedNorm && actualNorm.indexOf(expectedNorm) === 0);
+      const matchesExact = actualNorm === expectedNorm;
+      const prefixMatch = !!(expectedNorm && actualNorm.length > expectedNorm.length
+        && actualNorm.indexOf(expectedNorm) === 0);
       const userEdited = runtime.listUserSeq !== state.userSeq;
       const edit = runtime.listUserEdit;
       const hasEdit = !!(userEdited && edit && edit.editable === state.editable
         && edit.attemptId === state.attemptId && edit.seq === runtime.listUserSeq);
       const editNorm = hasEdit ? normalizeForComparison(edit.text) : null;
-      if (hasEdit) {
-        if (editNorm === actualNorm) {
-          clearListContinuationUserEdit(state);
-          markListContinuationAsyncSkipped(state, 'async-skipped-user-edit');
-          return;
-        }
-        let restored = false;
-        const restoredEdit = restoreListDraft(state.editable, edit.text, edit.caret);
-        restored = restoredEdit;
-        const reason = restored ? 'async-user-edit-corrupt-restored' : 'async-user-edit-corrupt-restore-failed';
-        clearListContinuationUserEdit(state);
-        if (attempt) {
-          updateListContinuationAttempt(attempt, Object.assign({}, metrics, {
-            async: actualEmpty ? 'async-empty' : 'async-mismatch',
-            restored,
-            autoDisabled: true,
-            reason
-          }));
-        }
-        failListContinuation({
-          path: 'continue',
-          stage: 'async',
-          method: state.method,
-          attemptId: state.attemptId,
-          readback: actual,
-          readbackEmpty: actualEmpty,
-          restored,
-          reason
-        });
-        return;
-      }
-      if (matchesExpected) {
-        if (attempt) {
-          runtime.listContinuationFailure = null;
-          updateListContinuationAttempt(attempt, Object.assign({}, metrics, {
-            async: 'async-match',
-            autoDisabled: runtime.listContinuationDisabled === true,
-            reason: 'async-match'
-          }));
-          clearListContinuationUserEdit(state);
-          sendListContinuationAttemptSnapshot();
-        }
-        return;
-      }
-      const actualLineState = normalizeLineState(actual);
-      const draftLineState = normalizeLineState(state.draftText);
-      const looksCorrupt = actualEmpty
-        || actualLineState === draftLineState
-        || actualNorm === draftNorm
-        || (actualNorm.length > 0 && expectedNorm.indexOf(actualNorm) === 0);
+      const editExplained = !!(hasEdit && editNorm === actualNorm);
+      const editSignal = prefixMatch ? 'edit-prefix' : (userEdited ? 'edit-input' : 'edit-none');
+      let result;
+      if (hasEdit && editExplained) result = 'cp-user-edit';
+      else if (hasEdit && !editExplained) result = actualEmpty ? 'cp-empty' : 'cp-mismatch';
+      else if (prefixMatch) result = 'cp-user-edit';
+      else if (userEdited && !actualEmpty) result = 'cp-user-edit';
+      else if (actualEmpty) result = 'cp-empty';
+      else if (matchesExact) result = 'cp-match';
+      else result = 'cp-mismatch';
+      const entry = addListContinuationCheckpoint(state.attemptId, {
+        at: now(),
+        checkpoint,
+        result,
+        readbackLength: actual.length,
+        expectedLength: state.expectedFinal.length,
+        restored: false,
+        editSignal,
+        reason: null
+      });
+      const editCorruption = hasEdit && !editExplained;
+      const staleEmptyCorruption = userEdited && !hasEdit && actualEmpty;
+      const plainCorruption = !matchesExact && !prefixMatch && !userEdited && !hasEdit;
+      const corruption = editCorruption || staleEmptyCorruption || plainCorruption;
       const asyncCode = actualEmpty ? 'async-empty' : 'async-mismatch';
-      if (userEdited) {
-        if (!actualEmpty) {
-          clearListContinuationUserEdit(state);
-          markListContinuationAsyncSkipped(state, 'async-skipped-user-edit');
-          return;
-        }
-        const reason = 'async-user-edit-corrupt-unrestored';
-        clearListContinuationUserEdit(state);
+      const failurePath = state.path === 'exit' ? 'exit' : 'continue';
+      const recordOutcome = (fields) => {
         if (attempt) {
-          updateListContinuationAttempt(attempt, Object.assign({}, metrics, {
-            async: asyncCode,
-            restored: false,
-            autoDisabled: true,
-            reason
-          }));
+          updateListContinuationAttempt(attempt, Object.assign({}, metrics, fields));
+        } else {
+          const record = findListContinuationAttempt(state.attemptId);
+          if (!record) return;
+          if (typeof fields.async === 'string') record.async = fields.async;
+          if (typeof fields.restored === 'boolean') record.restored = fields.restored;
+          if (typeof fields.autoDisabled === 'boolean') record.autoDisabled = fields.autoDisabled;
+          if (typeof fields.reason === 'string') record.reason = fields.reason;
+          if (typeof fields.stopReason === 'string') record.stopReason = fields.stopReason;
         }
-        failListContinuation({
-          path: 'continue',
-          stage: 'async',
-          method: state.method,
-          attemptId: state.attemptId,
-          readback: actual,
-          readbackEmpty: actualEmpty,
-          restored: false,
-          reason
-        });
-        return;
-      }
-      if (!looksCorrupt) {
-        recordListContinuationFailure({
-          path: 'continue',
-          stage: 'async',
-          method: state.method,
-          readback: actual,
-          readbackEmpty: actualEmpty,
-          restored: false,
-          reason: 'unexpected-after-async'
-        });
-        if (attempt) {
-          updateListContinuationAttempt(attempt, Object.assign({}, metrics, {
-            async: asyncCode,
-            restored: false,
-            autoDisabled: runtime.listContinuationDisabled === true,
-            reason: 'unexpected-after-async'
-          }));
+      };
+      if (editCorruption || staleEmptyCorruption) {
+        let restored = false;
+        let reason;
+        if (hasEdit) {
+          restored = restoreListDraft(state.editable, edit.text, edit.caret);
+          reason = restored ? 'async-user-edit-corrupt-restored' : 'async-user-edit-corrupt-restore-failed';
+        } else {
+          reason = 'async-user-edit-corrupt-unrestored';
         }
-        clearListContinuationUserEdit(state);
-        try { sendSnapshot('list-continuation-mismatch', true); } catch (err) { /* ignore */ }
-        return;
-      }
-      const restored = restoreListDraft(state.editable, state.draftText, state.originalCaret);
-      const reason = restored ? 'async-corrupt-restored' : 'async-corrupt-restore-failed';
-      clearListContinuationUserEdit(state);
-      if (attempt) {
-        updateListContinuationAttempt(attempt, Object.assign({}, metrics, {
+        entry.restored = restored;
+        entry.reason = reason;
+        recordOutcome({
           async: asyncCode,
           restored,
           autoDisabled: true,
+          reason,
+          stopReason: reason
+        });
+        failListContinuation({
+          path: failurePath,
+          stage: 'async',
+          method: 'whole-replace',
+          attemptId: state.attemptId,
+          readback: actual,
+          readbackEmpty: actualEmpty,
+          restored,
           reason
-        }));
+        });
+        finishListContinuationVerify(state);
+        return;
       }
-      failListContinuation({
-        path: 'continue',
-        stage: 'async',
-        method: state.method,
-        attemptId: state.attemptId,
-        readback: actual,
-        readbackEmpty: actualEmpty,
-        restored,
-        reason
-      });
+      if (corruption && state.restoredExpected) {
+        const restored = restoreListDraft(state.editable, state.draftText, state.originalCaret);
+        const reason = restored ? 'async-corrupt-restored' : 'async-corrupt-restore-failed';
+        entry.restored = restored;
+        entry.reason = reason;
+        recordOutcome({
+          async: asyncCode,
+          restored,
+          autoDisabled: true,
+          reason,
+          stopReason: reason
+        });
+        failListContinuation({
+          path: failurePath,
+          stage: 'async',
+          method: 'whole-replace',
+          attemptId: state.attemptId,
+          readback: actual,
+          readbackEmpty: actualEmpty,
+          restored,
+          reason
+        });
+        finishListContinuationVerify(state);
+        return;
+      }
+      if (corruption) {
+        const restoredExpected = restoreListDraft(state.editable, state.expectedFinal, state.finalCaret);
+        state.restoredExpected = restoredExpected;
+        const reason = restoredExpected
+          ? 'checkpoint-restored-expected' : 'checkpoint-restore-expected-failed';
+        entry.restored = restoredExpected;
+        entry.reason = reason;
+        recordListContinuationFailure({
+          path: failurePath,
+          stage: 'async',
+          method: 'whole-replace',
+          readback: actual,
+          readbackEmpty: actualEmpty,
+          restored: restoredExpected,
+          reason
+        });
+        recordOutcome({
+          async: asyncCode,
+          restored: restoredExpected,
+          autoDisabled: runtime.listContinuationDisabled === true,
+          reason
+        });
+      } else if (result === 'cp-match') {
+        if (attempt) runtime.listContinuationFailure = null;
+        recordOutcome({
+          async: 'async-match',
+          autoDisabled: runtime.listContinuationDisabled === true,
+          reason: 'async-match'
+        });
+      } else if (result === 'cp-user-edit') {
+        recordOutcome({
+          async: 'async-skipped',
+          autoDisabled: runtime.listContinuationDisabled === true,
+          reason: 'async-skipped-user-edit'
+        });
+      }
+      const nextIndex = index + 1;
+      if (nextIndex < delays.length) {
+        state.checkpointIndex = nextIndex;
+        sendListContinuationAttemptSnapshot();
+        scheduleListCheckpoint(state);
+      } else {
+        finishListContinuationVerify(state);
+        sendListContinuationAttemptSnapshot();
+      }
     }
 
     function onListContinuationKeyDown(event) {
@@ -3076,9 +3191,21 @@
           caret: typeof writeResult.readbackCaret === 'number'
             ? writeResult.readbackCaret : currentCaretOffset(editable)
         };
+        const syncResult = syncMatch ? 'cp-match'
+          : (isEmptyReadback(actual) ? 'cp-empty' : 'cp-mismatch');
         if (!syncMatch) {
           const restored = restoreListDraft(editable, draftText, info.caret);
           const reason = restored ? 'whole-replace-sync-restored' : 'whole-replace-sync-restore-failed';
+          addListContinuationCheckpoint(attempt.id, {
+            at: now(),
+            checkpoint: 'cp-sync',
+            result: syncResult,
+            readbackLength: attemptMetrics.readbackLength,
+            expectedLength: expectedFinal.length,
+            restored,
+            editSignal: 'edit-none',
+            reason
+          });
           updateListContinuationAttempt(attempt, Object.assign({}, attemptMetrics, {
             sync: syncCode,
             restored,
@@ -3107,6 +3234,16 @@
           autoDisabled: runtime.listContinuationDisabled === true,
           reason: 'whole-replace-sync-match'
         }));
+        addListContinuationCheckpoint(attempt.id, {
+          at: now(),
+          checkpoint: 'cp-sync',
+          result: 'cp-match',
+          readbackLength: attemptMetrics.readbackLength,
+          expectedLength: expectedFinal.length,
+          restored: false,
+          editSignal: 'edit-none',
+          reason: null
+        });
         const state = {
           editable,
           draftText,
@@ -3114,11 +3251,14 @@
           originalCaret: info.caret,
           finalCaret,
           method: 'whole-replace',
+          path: 'continue',
           attemptId: attempt.id,
           sendClickSeq: runtime.listSendClickSeq,
           conversationId: currentConversationId(),
           baselineUserMessages: baselineFromUserMessages(currentUserMessages()),
-          userSeq: runtime.listUserSeq
+          userSeq: runtime.listUserSeq,
+          checkpointIndex: 0,
+          restoredExpected: false
         };
         scheduleAsyncListVerify(state);
         sendListContinuationAttemptSnapshot();
@@ -3146,11 +3286,23 @@
         originalLength: draftText.length,
         caret: currentCaretOffset(editable)
       };
+      const syncResult = matched ? 'cp-match'
+        : (isEmptyReadback(actual) ? 'cp-empty' : 'cp-mismatch');
       if (!matched) {
         const unchanged = normalizeForComparison(actual) === normalizeForComparison(draftText);
         if (!unchanged) {
           const restored = restoreListDraft(editable, draftText, info.caret);
           const reason = restored ? 'corrupt-restored' : 'corrupt-unrestored';
+          addListContinuationCheckpoint(attempt.id, {
+            at: now(),
+            checkpoint: 'cp-sync',
+            result: syncResult,
+            readbackLength: attemptMetrics.readbackLength,
+            expectedLength: expected.length,
+            restored,
+            editSignal: 'edit-none',
+            reason
+          });
           updateListContinuationAttempt(attempt, Object.assign({}, attemptMetrics, {
             sync: syncCode,
             restored,
@@ -3174,6 +3326,16 @@
           return false;
         }
         placeCaretAtOffset(editable, info.caret);
+        addListContinuationCheckpoint(attempt.id, {
+          at: now(),
+          checkpoint: 'cp-sync',
+          result: syncResult,
+          readbackLength: attemptMetrics.readbackLength,
+          expectedLength: expected.length,
+          restored: false,
+          editSignal: 'edit-none',
+          reason: 'exit-unchanged'
+        });
         updateListContinuationAttempt(attempt, Object.assign({}, attemptMetrics, {
           sync: syncCode,
           restored: false,
@@ -3199,6 +3361,33 @@
         autoDisabled: runtime.listContinuationDisabled === true,
         reason: 'exec-delete-sync-match'
       }));
+      addListContinuationCheckpoint(attempt.id, {
+        at: now(),
+        checkpoint: 'cp-sync',
+        result: 'cp-match',
+        readbackLength: attemptMetrics.readbackLength,
+        expectedLength: expected.length,
+        restored: false,
+        editSignal: 'edit-none',
+        reason: null
+      });
+      const state = {
+        editable,
+        draftText,
+        expectedFinal: expected,
+        originalCaret: info.caret,
+        finalCaret: Math.max(0, info.caret - plan.deleteBefore),
+        method: 'exec-delete',
+        path: 'exit',
+        attemptId: attempt.id,
+        sendClickSeq: runtime.listSendClickSeq,
+        conversationId: currentConversationId(),
+        baselineUserMessages: baselineFromUserMessages(currentUserMessages()),
+        userSeq: runtime.listUserSeq,
+        checkpointIndex: 0,
+        restoredExpected: false
+      };
+      scheduleAsyncListVerify(state);
       captureListUserEdit(editable);
       sendListContinuationAttemptSnapshot();
       preventPromptEvent(event);
