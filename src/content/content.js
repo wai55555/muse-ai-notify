@@ -64,6 +64,9 @@
       listPendingVerifyIds: [],
       listPendingVerifyEditables: {},
       listEditableUserSeq: new WeakMap(),
+      listUserEdits: new Map(),
+      listContinuationFailureAttemptId: null,
+      listContinuationFailureEditable: null,
       listSendClickSeq: 0,
       listUserEdit: null,
       listUserSeq: 0,
@@ -354,7 +357,10 @@
       runtime.listPendingVerifyEditables = {};
       runtime.listEditableUserSeq = new WeakMap();
       runtime.listLastContinueByEditable = new WeakMap();
+      runtime.listUserEdits = new Map();
       runtime.listUserEdit = null;
+      runtime.listContinuationFailureAttemptId = null;
+      runtime.listContinuationFailureEditable = null;
       while (listenerCleanups.length > 0) {
         const cleanup = listenerCleanups.pop();
         try { cleanup(); } catch (err) { /* ignore */ }
@@ -1334,6 +1340,37 @@
       return latest;
     }
 
+    function syncListUserEditMirror() {
+      const values = Array.from(runtime.listUserEdits.values());
+      runtime.listUserEdit = values.length > 0 ? values[values.length - 1] : null;
+    }
+
+    function getListUserEdit(attemptId) {
+      if (typeof attemptId !== 'number') return null;
+      return runtime.listUserEdits.get(attemptId) || null;
+    }
+
+    function setListUserEdit(attemptId, edit) {
+      if (typeof attemptId !== 'number') return;
+      if (edit) runtime.listUserEdits.set(attemptId, edit);
+      else runtime.listUserEdits.delete(attemptId);
+      syncListUserEditMirror();
+    }
+
+    function pruneListUserEdits() {
+      for (const id of Array.from(runtime.listUserEdits.keys())) {
+        if (runtime.listPendingVerifyIds.indexOf(id) === -1) runtime.listUserEdits.delete(id);
+      }
+      syncListUserEditMirror();
+    }
+
+    function clearListUserEditsForEditable(editable) {
+      for (const [id, edit] of Array.from(runtime.listUserEdits.entries())) {
+        if (edit && edit.editable === editable) runtime.listUserEdits.delete(id);
+      }
+      syncListUserEditMirror();
+    }
+
     function captureListUserEdit(editable) {
       const attemptId = latestPendingListVerifyId(editable);
       if (attemptId === null) return;
@@ -1347,15 +1384,15 @@
           const info = getEditableCaret(editable);
           if (info && typeof info.caret === 'number') caret = info.caret;
         }
-        runtime.listUserEdit = {
+        setListUserEdit(attemptId, {
           attemptId,
           editable,
           seq: runtime.listUserSeq,
           text,
           caret
-        };
+        });
       } catch (err) {
-        runtime.listUserEdit = null;
+        setListUserEdit(attemptId, null);
       }
     }
 
@@ -2407,15 +2444,12 @@
       const next = enabled === true;
       const was = runtime.listContinuationEnabled === true;
       runtime.listContinuationEnabled = next;
-      if (!next) {
-        const edit = runtime.listUserEdit;
-        if (!edit || runtime.listPendingVerifyIds.indexOf(edit.attemptId) === -1) {
-          runtime.listUserEdit = null;
-        }
-      }
+      if (!next) pruneListUserEdits();
       if (next && !was) {
         runtime.listContinuationDisabled = false;
         runtime.listContinuationFailure = null;
+        runtime.listContinuationFailureAttemptId = null;
+        runtime.listContinuationFailureEditable = null;
       }
     }
 
@@ -2753,12 +2787,7 @@
 
     function recordListContinuationAttempt(details) {
       const data = details || {};
-      const previousEdit = runtime.listUserEdit;
-      const previousEditPending = !!(previousEdit
-        && runtime.listPendingVerifyIds.indexOf(previousEdit.attemptId) !== -1);
-      if (!previousEditPending) {
-        runtime.listUserEdit = null;
-      }
+      pruneListUserEdits();
       runtime.listContinuationAttemptSeq += 1;
       runtime.listContinuationAttempt = {
         id: runtime.listContinuationAttemptSeq,
@@ -2785,12 +2814,21 @@
       const addedAttempt = runtime.listContinuationAttempt;
       runtime.listContinuationAttempts.push(addedAttempt);
       while (runtime.listContinuationAttempts.length > 5) {
+        const pendingIndex = (item) => runtime.listPendingVerifyIds.indexOf(item.id) !== -1;
         let removeIndex = runtime.listContinuationAttempts.findIndex(
-          (item) => item !== addedAttempt && !isProtectedListContinuationAttempt(item));
-        if (removeIndex === -1) {
-          removeIndex = runtime.listContinuationAttempts.findIndex((item) => item !== addedAttempt);
+          (item) => item !== addedAttempt && !pendingIndex(item)
+            && !isProtectedListContinuationAttempt(item));
+        if (removeIndex === -1 && addedAttempt.plan !== 'plan-none') {
+          removeIndex = runtime.listContinuationAttempts.findIndex(
+            (item) => item !== addedAttempt && !pendingIndex(item));
         }
-        if (removeIndex === -1) break;
+        if (removeIndex === -1) {
+          if (addedAttempt.plan === 'plan-none') {
+            const selfIndex = runtime.listContinuationAttempts.indexOf(addedAttempt);
+            if (selfIndex !== -1) runtime.listContinuationAttempts.splice(selfIndex, 1);
+          }
+          break;
+        }
         runtime.listContinuationAttempts.splice(removeIndex, 1);
       }
       return runtime.listContinuationAttempt;
@@ -2815,8 +2853,6 @@
       }
       if (typeof data.autoDisabled === 'boolean') {
         record.autoDisabled = data.autoDisabled;
-      } else {
-        record.autoDisabled = runtime.listContinuationDisabled === true;
       }
     }
 
@@ -2827,9 +2863,12 @@
     }
 
     function clearListContinuationUserEdit(state) {
-      const edit = runtime.listUserEdit;
-      if (!edit) return;
-      if (!state || edit.attemptId === state.attemptId) runtime.listUserEdit = null;
+      if (!state) {
+        runtime.listUserEdits.clear();
+        syncListUserEditMirror();
+        return;
+      }
+      setListUserEdit(state.attemptId, null);
     }
 
     function sendListContinuationAttemptSnapshot() {
@@ -2844,7 +2883,6 @@
         async: 'async-skipped',
         editor: listEditorType(state.editable),
         caret: currentCaretOffset(state.editable),
-        autoDisabled: runtime.listContinuationDisabled === true,
         reason
       });
       sendListContinuationAttemptSnapshot();
@@ -2872,6 +2910,21 @@
         readbackEmpty,
         restored: !!(details && details.restored)
       };
+      runtime.listContinuationFailureAttemptId = details && typeof details.attemptId === 'number'
+        ? details.attemptId : null;
+      runtime.listContinuationFailureEditable = details && details.editable
+        ? details.editable : null;
+    }
+
+    function clearListContinuationFailure(attemptId, editable) {
+      if (runtime.listContinuationFailureAttemptId !== null
+        && typeof attemptId === 'number'
+        && runtime.listContinuationFailureAttemptId !== attemptId) {
+        if (!editable || runtime.listContinuationFailureEditable !== editable) return;
+      }
+      runtime.listContinuationFailure = null;
+      runtime.listContinuationFailureAttemptId = null;
+      runtime.listContinuationFailureEditable = null;
     }
 
     function failListContinuation(details) {
@@ -2939,8 +2992,7 @@
         if (state.path === 'continue') {
           runtime.listLastContinueAttemptId = state.attemptId;
           runtime.listLastContinueByEditable.set(state.editable, state.attemptId);
-          const edit = runtime.listUserEdit;
-          if (edit && edit.editable === state.editable) runtime.listUserEdit = null;
+          clearListUserEditsForEditable(state.editable);
         }
         if (runtime.listPendingVerifyIds.indexOf(state.attemptId) === -1) {
           runtime.listPendingVerifyIds.push(state.attemptId);
@@ -2967,9 +3019,8 @@
         const record = findListContinuationAttempt(state.attemptId);
         let readbackLength = null;
         let editSignal = 'edit-none';
-        const edit = runtime.listUserEdit;
-        const hasCapture = !!(edit && edit.editable === state.editable
-          && edit.attemptId === state.attemptId);
+        const edit = getListUserEdit(state.attemptId);
+        const hasCapture = !!(edit && edit.editable === state.editable);
         if (state.editable && isNodeConnected(state.editable)) {
           try {
             const actual = readEditableText(state.editable);
@@ -3017,12 +3068,11 @@
         const record = findListContinuationAttempt(state.attemptId);
         if (record) record.stopReason = reason;
         if (attempt) {
-          if (reason === 'async-skipped-send') runtime.listContinuationFailure = null;
+          if (reason === 'async-skipped-send') clearListContinuationFailure(state.attemptId, state.editable);
           updateListContinuationAttempt(attempt, {
             async: 'async-skipped',
             editor: listEditorType(state.editable),
             caret: currentCaretOffset(state.editable),
-            autoDisabled: runtime.listContinuationDisabled === true,
             reason,
             stopReason: reason
           });
@@ -3031,7 +3081,6 @@
             async: 'async-skipped',
             editor: listEditorType(state.editable),
             caret: currentCaretOffset(state.editable),
-            autoDisabled: runtime.listContinuationDisabled === true,
             reason,
             stopReason: reason
           });
@@ -3072,9 +3121,8 @@
       const prefixMatch = !!(expectedNorm && actualNorm.length > expectedNorm.length
         && actualNorm.indexOf(expectedNorm) === 0);
       const userEdited = editableUserSeq(state.editable) !== state.editableUserSeq;
-      const edit = runtime.listUserEdit;
-      const hasEdit = !!(userEdited && edit && edit.editable === state.editable
-        && edit.attemptId === state.attemptId);
+      const edit = getListUserEdit(state.attemptId);
+      const hasEdit = !!(userEdited && edit && edit.editable === state.editable);
       const editNorm = hasEdit ? normalizeForComparison(edit.text) : null;
       const editExplained = !!(hasEdit && editNorm === actualNorm);
       const editSignal = prefixMatch ? 'edit-prefix' : (userEdited ? 'edit-input' : 'edit-none');
@@ -3123,6 +3171,7 @@
           stage: 'async',
           method: 'whole-replace',
           attemptId: state.attemptId,
+          editable: state.editable,
           readback: actual,
           readbackEmpty: actualEmpty,
           restored,
@@ -3150,6 +3199,7 @@
           stage: 'async',
           method: 'whole-replace',
           attemptId: state.attemptId,
+          editable: state.editable,
           readback: actual,
           readbackEmpty: actualEmpty,
           restored,
@@ -3179,6 +3229,7 @@
             stage: 'async',
             method: 'whole-replace',
             attemptId: state.attemptId,
+            editable: state.editable,
             readback: actual,
             readbackEmpty: actualEmpty,
             restored: restoredDraft,
@@ -3195,6 +3246,8 @@
           path: failurePath,
           stage: 'async',
           method: 'whole-replace',
+          attemptId: state.attemptId,
+          editable: state.editable,
           readback: actual,
           readbackEmpty: actualEmpty,
           restored: restoredExpected,
@@ -3203,20 +3256,20 @@
         recordOutcome({
           async: asyncCode,
           restored: restoredExpected,
-          autoDisabled: runtime.listContinuationDisabled === true,
+          autoDisabled: false,
           reason
         });
       } else if (result === 'cp-match') {
-        if (attempt) runtime.listContinuationFailure = null;
+        clearListContinuationFailure(state.attemptId, state.editable);
         recordOutcome({
           async: 'async-match',
-          autoDisabled: runtime.listContinuationDisabled === true,
+          autoDisabled: false,
           reason: 'async-match'
         });
       } else if (result === 'cp-user-edit') {
         recordOutcome({
           async: 'async-skipped',
-          autoDisabled: runtime.listContinuationDisabled === true,
+          autoDisabled: false,
           reason: 'async-skipped-user-edit'
         });
       }
@@ -3332,6 +3385,7 @@
             stage: 'sync',
             method: 'whole-replace',
             attemptId: attempt.id,
+            editable,
             readback: actual,
             readbackEmpty: writeResult.readbackEmpty || isEmptyReadback(actual),
             restored,
@@ -3341,12 +3395,12 @@
           return true;
         }
         placeCaretAtOffset(editable, finalCaret);
-        runtime.listContinuationFailure = null;
+        clearListContinuationFailure(attempt.id, editable);
         updateListContinuationAttempt(attempt, Object.assign({}, attemptMetrics, {
           sync: 'sync-match',
           async: 'async-not-run',
           restored: null,
-          autoDisabled: runtime.listContinuationDisabled === true,
+          autoDisabled: false,
           reason: 'whole-replace-sync-match'
         }));
         addListContinuationCheckpoint(attempt.id, {
@@ -3431,6 +3485,7 @@
             stage: 'sync',
             method: 'exec-delete',
             attemptId: attempt.id,
+            editable,
             readback: actual,
             restored,
             reason
@@ -3464,6 +3519,7 @@
           stage: 'sync',
           method: 'exec-delete',
           attemptId: attempt.id,
+          editable,
           readback: actual,
           restored: false,
           reason: 'exit-unchanged'
@@ -3471,11 +3527,11 @@
         captureListUserEdit(editable);
         return false;
       }
-      runtime.listContinuationFailure = null;
+      clearListContinuationFailure(attempt.id, editable);
       updateListContinuationAttempt(attempt, Object.assign({}, attemptMetrics, {
         sync: 'sync-match',
         restored: null,
-        autoDisabled: runtime.listContinuationDisabled === true,
+        autoDisabled: false,
         reason: 'exec-delete-sync-match'
       }));
       addListContinuationCheckpoint(attempt.id, {

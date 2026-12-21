@@ -5815,3 +5815,146 @@ test('a new attempt is never self-evicted when five protected attempts fill the 
     assert.equal(timers.length, 1);
   });
 });
+
+/* Follow-up review: per-editable captures, pending history protection, cross-editable failure isolation */
+
+test('captures stay separated per editable across interleaved continue attempts', () => {
+  withFakeListTimers((timers) => {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc, { checkpointDelaysMs: [20, 40] });
+    ctx.runtime.setListContinuationEnabled(true);
+    const areaA = addTextarea(doc, '- alpha');
+    const areaB = addTextarea(doc, '- beta');
+    stubTextareaExec(doc, areaA);
+    const first = shiftEnter(areaA);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(first), true);
+    const attemptA = ctx.runtime.runtime.listContinuationAttempt;
+    areaA.value = '- alpha\n- typedA';
+    areaA.selectionStart = areaA.selectionEnd = areaA.value.length;
+    ctx.runtime.onPromptHistoryInput({ target: areaA, inputType: 'insertText', data: 'typedA' });
+    assert.equal(ctx.runtime.runtime.listUserEdits.get(attemptA.id).text, '- alpha\n- typedA');
+
+    stubTextareaExec(doc, areaB);
+    const second = shiftEnter(areaB);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(second), true);
+    const attemptB = ctx.runtime.runtime.listContinuationAttempt;
+    assert.notEqual(attemptB.id, attemptA.id);
+    areaB.value = '- beta\n- typedB';
+    areaB.selectionStart = areaB.selectionEnd = areaB.value.length;
+    ctx.runtime.onPromptHistoryInput({ target: areaB, inputType: 'insertText', data: 'typedB' });
+    assert.equal(ctx.runtime.runtime.listUserEdits.get(attemptA.id).text, '- alpha\n- typedA',
+      'the earlier editable capture is not overwritten by the later editable capture');
+    assert.equal(ctx.runtime.runtime.listUserEdits.get(attemptB.id).text, '- beta\n- typedB');
+    assert.equal(timers.length, 2);
+
+    areaA.value = '';
+    areaA.selectionStart = areaA.selectionEnd = 0;
+    stubTextareaExec(doc, areaA);
+    timers[0].fn();
+    assert.equal(areaA.value, '- alpha\n- typedA', 'the earlier editable restores its own typed text');
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+    const failure = ctx.runtime.runtime.listContinuationFailure;
+    assert.equal(failure.path, 'list-continue');
+    assert.equal(failure.reason, 'async-user-edit-corrupt-restored');
+    assert.equal(failure.restored, true);
+    assert.equal(attemptA.checkpoints.length, 2);
+    assert.equal(attemptA.checkpoints[1].result, 'cp-empty');
+    assert.equal(attemptA.checkpoints[1].restored, true);
+    assert.equal(ctx.runtime.runtime.listUserEdits.get(attemptB.id).text, '- beta\n- typedB',
+      'the later editable capture remains stored');
+    assert.equal(areaB.value, '- beta\n- typedB');
+  });
+});
+
+test('plan-none attempts do not evict pending verification attempts from history', () => {
+  withFakeListTimers((timers) => {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc, { checkpointDelaysMs: [20, 40] });
+    ctx.runtime.setListContinuationEnabled(true);
+    const areaPending = addTextarea(doc, '- pending');
+    stubTextareaExec(doc, areaPending);
+    const pendingEvent = shiftEnter(areaPending);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(pendingEvent), true);
+    const pendingAttempt = ctx.runtime.runtime.listContinuationAttempt;
+    assert.equal(timers.length, 1);
+
+    for (let i = 1; i <= 4; i += 1) {
+      ctx.runtime.setListContinuationEnabled(false);
+      ctx.runtime.setListContinuationEnabled(true);
+      const failedArea = addTextarea(doc, '- fail ' + i);
+      doc.execCommand = () => false;
+      const failedEvent = shiftEnter(failedArea);
+      assert.equal(ctx.runtime.onListContinuationKeyDown(failedEvent), true);
+    }
+    assert.equal(ctx.runtime.runtime.listContinuationAttempts.length, 5);
+    const protectedIds = Array.from(ctx.runtime.runtime.listContinuationAttempts, (item) => item.id);
+    assert.equal(protectedIds.includes(pendingAttempt.id), true);
+
+    const plainArea = addTextarea(doc, 'plain text');
+    for (let i = 0; i < 6; i += 1) {
+      const noneEvent = shiftEnter(plainArea);
+      assert.equal(ctx.runtime.onListContinuationKeyDown(noneEvent), false);
+    }
+    const history = Array.from(ctx.runtime.runtime.listContinuationAttempts);
+    assert.equal(history.length, 5);
+    assert.deepEqual(Array.from(history, (item) => item.id), protectedIds,
+      'plan-none spam does not evict protected attempts including the pending verification');
+    assert.equal(history.every((item) => item.plan !== 'plan-none'), true);
+
+    areaPending.value = '';
+    areaPending.selectionStart = areaPending.selectionEnd = 0;
+    timers[0].fn();
+    assert.equal(areaPending.value, '- pending\n- ', 'the pending verification still restores');
+    assert.equal(pendingAttempt.checkpoints.length, 2,
+      'checkpoint results still attach to the pending attempt record');
+    assert.equal(pendingAttempt.checkpoints[1].result, 'cp-empty');
+    assert.equal(pendingAttempt.checkpoints[1].restored, true);
+    assert.equal(ctx.runtime.runtime.listContinuationAttempts.some(
+      (item) => item.id === pendingAttempt.id), true);
+  });
+});
+
+test('cross-editable failures and matches keep failure records and auto-disable attribution isolated', () => {
+  withFakeListTimers((timers) => {
+    const doc = buildMuseDom({});
+    const ctx = loadContent(doc, { checkpointDelaysMs: [20, 40] });
+    ctx.runtime.setListContinuationEnabled(true);
+    const areaB = addTextarea(doc, '- beta');
+    stubTextareaExec(doc, areaB);
+    const first = shiftEnter(areaB);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(first), true);
+    const attemptB = ctx.runtime.runtime.listContinuationAttempt;
+    areaB.value = '- beta\n- typedB';
+    areaB.selectionStart = areaB.selectionEnd = areaB.value.length;
+    ctx.runtime.onPromptHistoryInput({ target: areaB, inputType: 'insertText', data: 'typedB' });
+
+    const areaA = addTextarea(doc, '- alpha');
+    stubTextareaExec(doc, areaA);
+    const second = shiftEnter(areaA);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(second), true);
+    const attemptA = ctx.runtime.runtime.listContinuationAttempt;
+    assert.equal(timers.length, 2);
+
+    areaB.value = '';
+    areaB.selectionStart = areaB.selectionEnd = 0;
+    stubTextareaExec(doc, areaB);
+    timers[0].fn();
+    assert.equal(areaB.value, '- beta\n- typedB');
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, true);
+    assert.equal(ctx.runtime.runtime.listContinuationFailure.reason, 'async-user-edit-corrupt-restored');
+    assert.equal(ctx.runtime.runtime.listContinuationFailureAttemptId, attemptB.id);
+    assert.equal(attemptB.autoDisabled, true);
+    assert.equal(attemptA.autoDisabled, false,
+      'the failure on another editable does not mark this attempt auto-disabled');
+
+    stubTextareaExec(doc, areaA);
+    timers[1].fn();
+    assert.equal(areaA.value, '- alpha\n- ', 'the other editable still verifies normally');
+    assert.equal(ctx.runtime.runtime.listContinuationFailure.reason, 'async-user-edit-corrupt-restored',
+      'a match on another editable does not clear the failure record');
+    assert.equal(ctx.runtime.runtime.listContinuationFailureAttemptId, attemptB.id);
+    assert.equal(attemptA.async, 'async-match');
+    assert.equal(attemptA.autoDisabled, false,
+      'the other editable match does not inherit the global disable flag');
+  });
+});
