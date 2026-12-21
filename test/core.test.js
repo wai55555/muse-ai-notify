@@ -1695,6 +1695,9 @@ test('diagnostics expose per-tab health, ping, reinjection, generation, auto-dis
   assert.equal(entry.orphanDetected, false);
   assert.equal(entry.composerDetected, true);
   assert.equal(entry.listContinuationAutoDisabled, true);
+  assert.equal(typeof diagnostics.generatedAt, 'string');
+  assert.ok(Date.parse(diagnostics.generatedAt) >= 0);
+  assert.equal(typeof entry.snapshotAt, 'number');
   assert.equal(JSON.stringify(diagnostics).includes('m0'), false);
   assert.equal(JSON.stringify(diagnostics).includes(CONV), false);
 });
@@ -2116,4 +2119,116 @@ test('unresolved stale-generation orphan retries on a later scan after throttle'
   assert.equal(ctx.core.memory.tabOrphan[1], undefined);
   assert.equal(ctx.core.memory.tabContentGeneration[1], 6);
   assert.equal(ctx.core.memory.healthByTab[1], undefined);
+});
+
+/* Fix tests: list continuation and display line diagnostics */
+
+test('diagnostics retain list continuation failure and display line materials without body text', async () => {
+  const ctx = setup({});
+  ctx.tabSnapshots[1] = snapshot({
+    listContinuationFailure: {
+      at: 123, path: 'list-continue', stage: 'async-verify', method: 'exec-insert-text',
+      reason: 'async-corrupt-restored', readbackEmpty: true, restored: true, body: 'secret draft body'
+    },
+    listContinuationAttempt: {
+      id: 7, at: 125, plan: 'plan-continue', route: 'whole-replace',
+      sync: 'sync-match', async: 'async-empty',
+      editor: 'textarea', execResult: true, readbackLength: 0, expectedLength: 9,
+      originalLength: 6, caret: 6,
+      restored: true, autoDisabled: true,
+      reason: 'async-corrupt-restored', stopReason: null,
+      checkpoints: [{
+        at: 126, checkpoint: 'cp-300ms', result: 'cp-empty', readbackLength: 0,
+        expectedLength: 9, restored: true, editSignal: 'edit-none',
+        reason: 'checkpoint-restored-expected', body: 'secret draft body'
+      }],
+      body: 'secret draft body'
+    },
+    displayLineCheck: {
+      at: 124, elementType: 'textarea', cursorTop: 30, firstTop: 10, lineHeight: 20, diff: 20,
+      result: 'not-first-line', reason: null, rectSource: 'mirror-span', rectIndex: 0,
+      cursorRectHeight: 20, coordinateSpace: 'element-relative',
+      mirrorWidth: 280, scrollbarVisible: true, hasTransform: false, body: 'secret draft body'
+    }
+  });
+  await ctx.scan();
+  const diagnostics = ctx.core.buildDiagnostics();
+  const entry = diagnostics.tabs.find((item) => item.tabId === 1);
+  assert.deepEqual(plain(entry.listContinuationFailure), {
+    at: 123, path: 'list-continue', stage: 'async-verify', method: 'exec-insert-text',
+    reason: 'async-corrupt-restored', readbackEmpty: true, restored: true
+  });
+  assert.deepEqual(plain(entry.listContinuationAttempt), {
+    id: 7, at: 125, plan: 'plan-continue', route: 'whole-replace',
+    sync: 'sync-match', async: 'async-empty',
+    editor: 'textarea', execResult: true, readbackLength: 0, expectedLength: 9,
+    originalLength: 6, caret: 6,
+    restored: true, autoDisabled: true,
+    reason: 'async-corrupt-restored', stopReason: null,
+    checkpoints: [{
+      at: 126, checkpoint: 'cp-300ms', result: 'cp-empty', readbackLength: 0,
+      expectedLength: 9, restored: true, editSignal: 'edit-none',
+      reason: 'checkpoint-restored-expected'
+    }]
+  });
+  assert.deepEqual(plain(entry.displayLineCheck), {
+    at: 124, elementType: 'textarea', cursorTop: 30, firstTop: 10, lineHeight: 20, diff: 20,
+    result: 'not-first-line', reason: null, rectSource: 'mirror-span', rectIndex: 0,
+    cursorRectHeight: 20, coordinateSpace: 'element-relative',
+    mirrorWidth: 280, scrollbarVisible: true, hasTransform: false
+  });
+  const json = JSON.stringify(diagnostics);
+  assert.equal(json.includes('secret draft body'), false);
+  assert.equal(json.includes('body'), false);
+
+  const persisted = ctx.fake.storage.session._data();
+  const restarted = setup({ session: persisted });
+  await restarted.core.init();
+  const after = restarted.core.buildDiagnostics().tabs.find((item) => item.tabId === 1);
+  assert.deepEqual(plain(after.listContinuationFailure), plain(entry.listContinuationFailure));
+  assert.deepEqual(plain(after.listContinuationAttempt), plain(entry.listContinuationAttempt));
+  assert.deepEqual(plain(after.displayLineCheck), plain(entry.displayLineCheck));
+});
+
+test('diagnostics keep up to five list continuation attempts with checkpoints and no body', async () => {
+  const attempts = [];
+  for (let i = 1; i <= 7; i += 1) {
+    attempts.push({
+      id: i, at: 100 + i, plan: 'plan-continue', route: 'whole-replace',
+      sync: 'sync-match', async: 'async-match', editor: 'textarea',
+      execResult: true, readbackLength: 9, expectedLength: 9, originalLength: 6,
+      caret: 9, restored: false, autoDisabled: false, reason: 'async-match',
+      stopReason: null,
+      checkpoints: [{
+        at: 200 + i, checkpoint: 'cp-300ms', result: 'cp-match',
+        readbackLength: 9, expectedLength: 9, restored: false,
+        editSignal: 'edit-none', reason: null, body: 'secret draft body'
+      }],
+      body: 'secret draft body'
+    });
+  }
+  const ctx = setup({});
+  ctx.tabSnapshots[1] = snapshot({ listContinuationAttempts: attempts });
+  await ctx.scan();
+  const diagnostics = ctx.core.buildDiagnostics();
+  const entry = diagnostics.tabs.find((item) => item.tabId === 1);
+  assert.equal(entry.listContinuationAttempts.length, 5);
+  assert.deepEqual(Array.from(entry.listContinuationAttempts, (item) => item.id), [3, 4, 5, 6, 7]);
+  for (const item of entry.listContinuationAttempts) {
+    assert.equal(item.checkpoints.length, 1);
+    assert.equal(item.checkpoints[0].checkpoint, 'cp-300ms');
+    assert.equal(item.checkpoints[0].result, 'cp-match');
+    assert.equal(item.checkpoints[0].readbackLength, 9);
+    assert.equal(item.checkpoints[0].expectedLength, 9);
+    assert.equal(item.checkpoints[0].editSignal, 'edit-none');
+  }
+  const json = JSON.stringify(diagnostics);
+  assert.equal(json.includes('secret draft body'), false);
+  assert.equal(json.includes('"body"'), false);
+
+  const persisted = ctx.fake.storage.session._data();
+  const restarted = setup({ session: persisted });
+  await restarted.core.init();
+  const after = restarted.core.buildDiagnostics().tabs.find((item) => item.tabId === 1);
+  assert.deepEqual(plain(after.listContinuationAttempts), plain(entry.listContinuationAttempts));
 });

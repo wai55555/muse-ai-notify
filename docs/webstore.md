@@ -1,5 +1,9 @@
 # Chrome Web Store 公開に向けた検討
 
+> **注意:** 本書は v1.2.0 時点の検討・記録であり、現行版（v1.3.6）の掲載文・審査用コメント・
+> 実機確認項目は `store/listing-en.md`、`store/listing-ja.md`、`store/reviewer-notes.md`、
+> `docs/manual-tests.md` を参照してください。画像・ZIP 手順の一部も本書の記載時点のものです。
+
 対象: `Muse Notify`（v1.2.0、Manifest V3、非公式拡張）
 最終更新: 2026-12-07
 
@@ -13,9 +17,10 @@
   「Meta / muse.ai とは無関係」の明記を必須とする（本リポジトリは `Muse Notify (Unofficial)`、
   日本語 UI では `Muse Notify（非公式）`）。
 - **次点のリスクは私的プロトコル依存**。Provider 面・DOM セレクタは予告なく変わり得る。
-  審査では「観測が中心で、書き込みは自動承認（既定 OFF）とプロンプト履歴（既定 ON・
-  ↑ / ↓ 時の composer テキスト置換のみ・自動送信なし）に限る」「会話内容を送信しない」を説明し、
-  検出不能時はバッジ「!」と popup で可視化する設計を提示する。
+  審査では「観測が中心で、書き込みはプロンプト履歴（既定 ON・↑ / ↓ 時の composer テキスト
+  置換のみ）、リスト継続（既定 ON・Shift+Enter 時の composer テキスト置換のみ）、自動承認
+  （既定 OFF・有効時のみ decision 送信）の3つの有界な例外に限る」「会話内容を送信しない」を
+  説明し、検出不能時はバッジ「!」と popup で可視化する設計を提示する。
 - **Phase 0 未実施**であることはストア上は問題にならないが、審査員の環境で検出できないと
   「機能しない」判定になり得る。提出前に実機プローブ（`docs/phase0-probes.md`）を完了し、
   既定値を確定させることが望ましい。
@@ -198,7 +203,7 @@ Chrome Web Store の **名前と短い説明** は manifest の `_locales` か�
 | Permission | Justification |
 | --- | --- |
 | `storage` | Persist the user's notification settings and a deduplication journal so the same event is not notified twice across restarts. |
-| `scripting` | Inject a self-contained function into the open muse.ai page to read pending approvals and task status. That function's only write path is used only by opt-in automatic approval (`egress.approval.decide`). Prompt history (on by default) separately replaces composer text in the content script only when the user presses ↑ / ↓; it never sends. |
+| `scripting` | Inject a self-contained function into the open muse.ai page to read pending approvals and task status. That function's only write path is used only by opt-in automatic approval (`egress.approval.decide`). Prompt history and list continuation (both on by default) separately replace composer text in the content script only when the user presses ↑ / ↓ or Shift+Enter; neither sends. |
 | `alarms` | Run a periodic (~30 s) rescan so completions are not missed when background timers are throttled. |
 | `notifications` | Show local desktop notifications for completion, approval, and failure events. |
 | `offscreen` | Play notification sounds through a dedicated offscreen document (`AUDIO_PLAYBACK` only). |
@@ -242,9 +247,9 @@ Chrome Web Store の **名前と短い説明** は manifest の `_locales` か�
    他サイトでは動作しない（content script の matches は `https://muse.ai/*`、共有ページの
    `/s/` は除外）。
 2. **自動操作ではないか** — 観測が中心。自動承認は任意・既定 OFF で、有効時のみ対象の
-   承認にサーバ提示の decision を送る。プロンプト履歴は既定 ON だが、↑ / ↓ のときだけ
-   composer テキストを置換し、自動送信・保存・送信はしない。拒否・DOM クリック・
-   権限変更は行わない。
+   承認にサーバ提示の decision を送る。プロンプト履歴とリスト継続は既定 ON だが、
+   それぞれ ↑ / ↓、Shift+Enter のときだけ composer テキストを置換し、自動送信・保存・
+   送信はしない。拒否・DOM クリック・権限変更は行わない。
 3. **会話内容を送っているのでは** — 送らない。SW/通知/診断へ渡すのは ID・種別・状態・件数・
    ハッシュのみ。診断はマスク済み。
 4. **通知音の権利** — Web Audio による自前合成。第三者の音源ファイルを同梱しない。

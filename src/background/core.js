@@ -1084,6 +1084,97 @@
       if (memory.snapshotErrors.length > 10) memory.snapshotErrors.length = 10;
     }
 
+    function sanitizeDisplayLineCheck(raw) {
+      if (!raw || typeof raw !== 'object') return null;
+      const num = (v) => (typeof v === 'number' && isFinite(v) ? v : null);
+      const code = (v, allowed) => (typeof v === 'string' && allowed.indexOf(v) !== -1 ? v : null);
+      return {
+        at: num(raw.at),
+        elementType: code(raw.elementType, ['textarea', 'contenteditable', 'input']),
+        cursorTop: num(raw.cursorTop),
+        firstTop: num(raw.firstTop),
+        lineHeight: num(raw.lineHeight),
+        diff: num(raw.diff),
+        result: code(raw.result, ['first-line', 'not-first-line', 'unknown']) || 'unknown',
+        reason: typeof raw.reason === 'string' && /^[a-z][a-z0-9-]*$/.test(raw.reason) ? raw.reason : null,
+        rectSource: typeof raw.rectSource === 'string' && /^[a-z][a-z0-9-]*$/.test(raw.rectSource)
+          ? raw.rectSource : null,
+        rectIndex: typeof raw.rectIndex === 'number' && isFinite(raw.rectIndex) ? raw.rectIndex : null,
+        cursorRectHeight: num(raw.cursorRectHeight),
+        coordinateSpace: code(raw.coordinateSpace, ['viewport', 'element-relative', 'mirror-relative']),
+        mirrorWidth: num(raw.mirrorWidth),
+        scrollbarVisible: typeof raw.scrollbarVisible === 'boolean' ? raw.scrollbarVisible : null,
+        hasTransform: typeof raw.hasTransform === 'boolean' ? raw.hasTransform : null
+      };
+    }
+
+    function sanitizeListContinuationFailure(raw) {
+      if (!raw || typeof raw !== 'object') return null;
+      const num = (v) => (typeof v === 'number' && isFinite(v) ? v : null);
+      const code = (v, allowed) => (typeof v === 'string' && allowed.indexOf(v) !== -1 ? v : null);
+      return {
+        at: num(raw.at),
+        path: code(raw.path, ['list-continue', 'list-exit']),
+        stage: code(raw.stage, ['sync-verify', 'async-verify']),
+        method: typeof raw.method === 'string' && /^[a-z][a-z0-9-]*$/.test(raw.method) ? raw.method : null,
+        reason: typeof raw.reason === 'string' && /^[a-z][a-z0-9-]*$/.test(raw.reason) ? raw.reason : null,
+        readbackEmpty: raw.readbackEmpty === true,
+        restored: raw.restored === true
+      };
+    }
+
+    function sanitizeListContinuationCheckpoint(raw) {
+      if (!raw || typeof raw !== 'object') return null;
+      const num = (v) => (typeof v === 'number' && isFinite(v) ? v : null);
+      const code = (v, allowed) => (typeof v === 'string' && allowed.indexOf(v) !== -1 ? v : null);
+      return {
+        at: num(raw.at),
+        checkpoint: typeof raw.checkpoint === 'string' && /^cp-[a-z0-9-]+$/.test(raw.checkpoint)
+          ? raw.checkpoint : null,
+        result: code(raw.result, ['cp-match', 'cp-empty', 'cp-mismatch', 'cp-user-edit', 'cp-skipped']),
+        readbackLength: num(raw.readbackLength),
+        expectedLength: num(raw.expectedLength),
+        restored: typeof raw.restored === 'boolean' ? raw.restored : null,
+        editSignal: code(raw.editSignal, ['edit-prefix', 'edit-input', 'edit-none']),
+        reason: typeof raw.reason === 'string' && /^[a-z][a-z0-9-]*$/.test(raw.reason) ? raw.reason : null
+      };
+    }
+
+    function sanitizeListContinuationAttempt(raw) {
+      if (!raw || typeof raw !== 'object') return null;
+      const num = (v) => (typeof v === 'number' && isFinite(v) ? v : null);
+      const code = (v, allowed) => (typeof v === 'string' && allowed.indexOf(v) !== -1 ? v : null);
+      return {
+        id: num(raw.id),
+        at: num(raw.at),
+        plan: code(raw.plan, ['plan-continue', 'plan-exit', 'plan-none']),
+        route: code(raw.route, ['whole-replace', 'exec-delete', 'none']),
+        sync: code(raw.sync, ['sync-match', 'sync-empty', 'sync-mismatch', 'sync-not-run']),
+        async: code(raw.async, [
+          'async-match', 'async-empty', 'async-mismatch', 'async-not-run', 'async-skipped'
+        ]),
+        editor: code(raw.editor, ['textarea', 'contenteditable', 'input']),
+        execResult: typeof raw.execResult === 'boolean' ? raw.execResult : null,
+        readbackLength: num(raw.readbackLength),
+        expectedLength: num(raw.expectedLength),
+        originalLength: num(raw.originalLength),
+        caret: num(raw.caret),
+        restored: typeof raw.restored === 'boolean' ? raw.restored : null,
+        autoDisabled: raw.autoDisabled === true,
+        reason: typeof raw.reason === 'string' && /^[a-z][a-z0-9-]*$/.test(raw.reason) ? raw.reason : null,
+        stopReason: typeof raw.stopReason === 'string' && /^[a-z][a-z0-9-]*$/.test(raw.stopReason)
+          ? raw.stopReason : null,
+        checkpoints: Array.isArray(raw.checkpoints)
+          ? raw.checkpoints.slice(0, 10).map(sanitizeListContinuationCheckpoint).filter(Boolean)
+          : []
+      };
+    }
+
+    function sanitizeListContinuationAttempts(raw) {
+      if (!Array.isArray(raw)) return [];
+      return raw.slice(-5).map(sanitizeListContinuationAttempt).filter(Boolean).slice(-5);
+    }
+
     async function handleSnapshot(tabId, snap) {
       if (!snap || snap.type !== MSG.DOM_SNAPSHOT) return;
       const tab = await tabGet(tabId);
@@ -1101,7 +1192,11 @@
         at: memory.tabSnapshotAt[tabId],
         composerDetected: typeof snap.composerDetected === 'boolean' ? snap.composerDetected : !!snap.hasComposer,
         listContinuationAutoDisabled: typeof snap.listContinuationAutoDisabled === 'boolean'
-          ? snap.listContinuationAutoDisabled : null
+          ? snap.listContinuationAutoDisabled : null,
+        listContinuationFailure: sanitizeListContinuationFailure(snap.listContinuationFailure),
+        listContinuationAttempt: sanitizeListContinuationAttempt(snap.listContinuationAttempt),
+        listContinuationAttempts: sanitizeListContinuationAttempts(snap.listContinuationAttempts),
+        displayLineCheck: sanitizeDisplayLineCheck(snap.displayLineCheck)
       };
       noteGeneration(tabId, pushGeneration.generation);
 
@@ -2283,7 +2378,11 @@
               orphanReason: orphan ? orphan.reason : null,
               snapshotAt: meta ? meta.at : (memory.tabSnapshotAt[tabId] || null),
               composerDetected: meta ? meta.composerDetected : null,
-              listContinuationAutoDisabled: meta ? meta.listContinuationAutoDisabled : null
+              listContinuationAutoDisabled: meta ? meta.listContinuationAutoDisabled : null,
+              listContinuationFailure: meta ? (meta.listContinuationFailure || null) : null,
+              listContinuationAttempt: meta ? (meta.listContinuationAttempt || null) : null,
+              listContinuationAttempts: meta ? (meta.listContinuationAttempts || []) : [],
+              displayLineCheck: meta ? (meta.displayLineCheck || null) : null
             };
           });
         })(),

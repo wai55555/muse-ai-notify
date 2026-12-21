@@ -146,6 +146,12 @@
       maxIds: 500
     },
 
+    listContinuation: {
+      markerDelayMs: 0,
+      verifyDelayMs: 300,
+      checkpointDelaysMs: [300, 1000, 2000, 5000]
+    },
+
     thresholds: {
       defaultReplyMs: 0,
       defaultBackgroundMs: 0,

@@ -6,7 +6,7 @@ Muse Notify (Unofficial)
 
 ## Short description (≤132 characters)
 
-Unofficial muse.ai helper: notifications, sidebar status, prompt history (↑/↓ recall, on by default), and opt-in auto-approval.
+Unofficial muse.ai helper: notifications, sidebar status, prompt history, list continuation (on by default), opt-in auto-approval.
 
 ## Detailed description
 
@@ -16,7 +16,7 @@ Muse Notify is an unofficial companion for muse.ai. It watches the muse.ai tab y
 - **Approval requests** — an immediate notification with the approval type. The notification is cleared when the request is resolved.
 - **Background tasks** — completion of background work, plus a separate failure channel (quota, refusal, delivery unconfirmed, type mismatch, system cancellation, stalled).
 - **Prompt history (on by default)** — press ↑ / ↓ in the composer to recall prompts you sent earlier in the same chat (up to 50). History stays only in tab memory: it is never stored or sent, your draft is restored when you browse past the newest entry, and nothing is sent on your behalf.
-- **List continuation (on by default)** — Shift+Enter in the composer inserts the next Markdown list marker (for example `- ` or `2. `); pressing it on an empty item ends the list. It never sends for you, and draft text never leaves the page.
+- **List continuation (on by default)** — Shift+Enter in the composer inserts the next Markdown list marker (for example `- ` or `2. `). On an empty item it ends the list only when the previous line is a non-empty item of the same list; otherwise it keeps the marker and inserts a newline. It never sends for you, and draft text never leaves the page.
 - **Automatic approval (opt-in, default OFF)** — when explicitly enabled, approves eligible muse.ai approval requests (network only, or all non-payment types) through the page's existing connection. It never denies, never invents a scope, never clicks the DOM, and always excludes checkout/payment requests. Every enable requires a risk confirmation. A run is limited to 60 seconds; remaining approvals continue on the next scan. While it is on, the toolbar badge is purple and the popup shows an active-mode banner.
 - **Sidebar status** — running / waiting-for-approval / done-unread markers on side-chat rows, drawn with CSS pseudo-elements. The page text is never modified.
 - **Visual channels** — toolbar badge, tooltip, and a favicon dot on the tab that owns the event.
@@ -45,6 +45,14 @@ This extension is not affiliated with Meta or muse.ai.
 ## What's new in 1.3.0
 
 - List continuation: Shift+Enter inserts the next Markdown list marker in the composer (on by default; turn it off in the popup).
+
+## What's new in 1.3.6
+
+- Prompt history (introduced in 1.2.0) and list continuation (introduced in 1.3.0) remain on by default and can be turned off in the popup.
+- Draft-preserving safeguards: list continuation checks the inserted text at multiple checkpoints and restores the draft when possible; if restoration also fails, it records the failure and auto-disables continuation for the tab.
+- Recovery after long-running or idle startup: the content script is reinjected without reloading the tab, and stale list continuation verification is safely abandoned.
+- Empty-item handling: a list marker you placed as a list start is kept and a newline is inserted; an empty item after a non-empty item in the same list exits the list by removing the marker.
+- Prompt history and list continuation keep all draft and history text on the page; nothing is stored or sent.
 
 ## Category
 

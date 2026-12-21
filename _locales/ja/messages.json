@@ -8,7 +8,7 @@
     "description": "表示領域が狭い場所で使う短い拡張名。"
   },
   "extDescription": {
-    "message": "muse.ai の非公式ヘルパー。返信・承認・背景作業の完了を音とデスクトップ通知で知らせ、サイドチャット欄に状態を表示します。",
+    "message": "muse.ai の非公式ヘルパー。通知とサイドバー状態に加え、既定 ON のプロンプト履歴とリスト継続、任意の自動承認を提供します。",
     "description": "Chrome Web Store に表示される短い説明（132 文字以内）。"
   },
   "actionTitle": {
