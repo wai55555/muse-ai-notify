@@ -95,7 +95,10 @@ function installTextareaGeometry(doc, options) {
     markerInvalid: !!opts.markerInvalid,
     markerZero: !!opts.markerZero,
     markerOutside: !!opts.markerOutside,
-    mirrorInvalid: !!opts.mirrorInvalid
+    mirrorInvalid: !!opts.mirrorInvalid,
+    probeTop: opts.probeTop,
+    probeHeight: opts.probeHeight,
+    probeInvalid: !!opts.probeInvalid
   };
   doc.__mirrorConfig = config;
   if (!doc.__mirrorStubbed) {
@@ -108,6 +111,7 @@ function installTextareaGeometry(doc, options) {
         const node = h('div', {});
         node.style = {};
         doc.__lastMirror = node;
+        doc.__mirrorSpanIndex = 0;
         node.getBoundingClientRect = () => {
           const cfg = doc.__mirrorConfig;
           if (cfg.mirrorInvalid) return { top: NaN, height: 0, width: 0 };
@@ -121,8 +125,18 @@ function installTextareaGeometry(doc, options) {
       }
       if (lower === 'span' && doc.__mirrorConfig) {
         const node = h('span', {}, ['\u200b']);
+        const spanIndex = typeof doc.__mirrorSpanIndex === 'number' ? doc.__mirrorSpanIndex : 0;
+        doc.__mirrorSpanIndex = spanIndex + 1;
         node.getBoundingClientRect = () => {
           const cfg = doc.__mirrorConfig;
+          if (spanIndex > 0 && cfg.probeTop !== undefined) {
+            if (cfg.probeInvalid) return { top: NaN, height: 0, width: 0 };
+            return {
+              top: cfg.probeTop,
+              height: cfg.probeHeight !== undefined ? cfg.probeHeight : cfg.lineHeight,
+              width: 8
+            };
+          }
           if (cfg.markerInvalid) return { top: NaN, height: 0, width: 0 };
           if (cfg.markerZero) return { top: cfg.cursorTop, height: 0, width: 0 };
           if (cfg.markerOutside) return { top: cfg.cursorTop + 100, height: cfg.lineHeight, width: 1 };
@@ -2808,7 +2822,10 @@ function setupTextareaDisplayLineCase(options) {
     markerInvalid: options.markerInvalid,
     markerZero: options.markerZero,
     markerOutside: options.markerOutside,
-    mirrorInvalid: options.mirrorInvalid
+    mirrorInvalid: options.mirrorInvalid,
+    probeTop: options.probeTop,
+    probeHeight: options.probeHeight,
+    probeInvalid: options.probeInvalid
   });
   doc.execCommand = (command, ui, value) => {
     if (command !== 'insertText') return false;
@@ -6907,4 +6924,167 @@ test('scroll capture exceptions do not interrupt list continuation', () => {
   const event = shiftEnter(area);
   assert.equal(ctx.runtime.onListContinuationKeyDown(event), true);
   assert.equal(area.value, '- item\n- ');
+});
+
+/* Prompt history wrapped-line boundary (v1.3.8) */
+
+test('textarea prompt history entry follows the wrapped-line behavior table', () => {
+  const long = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const rows = [
+    {
+      name: 'display first line without wrapping', text: 'short draft', caret: 5,
+      cursorTop: 10, firstTop: 10, probeTop: 10,
+      expect: true, result: 'first-line', reason: null, diagCursor: 0
+    },
+    {
+      name: 'display first line with wrapping', text: 'wrapped line', caret: 6,
+      cursorTop: 10, firstTop: 10, probeTop: 10,
+      expect: true, result: 'first-line', reason: null, diagCursor: 0
+    },
+    {
+      name: 'start of visual second line', text: long, caret: 12,
+      cursorTop: 10, firstTop: 10, probeTop: 30,
+      expect: false, result: 'not-first-line', reason: 'wrap-boundary', diagCursor: 20, diagDiff: 20
+    },
+    {
+      name: 'middle of visual second line', text: long, caret: 20,
+      cursorTop: 30, firstTop: 10, probeTop: 30,
+      expect: false, result: 'not-first-line', reason: null, diagCursor: 20
+    },
+    {
+      name: 'end of visual second line', text: long, caret: 36,
+      cursorTop: 30, firstTop: 10,
+      expect: false, result: 'not-first-line', reason: null, diagCursor: 20
+    },
+    {
+      name: 'logical second line', text: 'line one\nline two', caret: 9,
+      expect: false, result: 'not-first-line', reason: 'prefix-newline'
+    },
+    {
+      name: 'empty body', text: '', caret: 0,
+      expect: true, result: 'first-line', reason: 'empty-text'
+    }
+  ];
+  for (const row of rows) {
+    const fixture = setupTextareaDisplayLineCase(row);
+    const event = keyEvent('ArrowUp', fixture.area);
+    const entered = fixture.ctx.runtime.onPromptHistoryKeyDown(event);
+    assert.equal(entered, row.expect, row.name);
+    if (row.expect) {
+      assert.equal(fixture.area.value, 'alpha', row.name + ': latest history entry is shown');
+      assert.equal(event.defaultPrevented, true, row.name);
+    } else {
+      assert.equal(fixture.area.value, row.text, row.name + ': draft text is left alone');
+      assert.equal(event.defaultPrevented, false, row.name);
+    }
+    const diag = fixture.ctx.runtime.snapshot().displayLineCheck;
+    assert.equal(diag.elementType, 'textarea', row.name);
+    assert.equal(diag.result, row.result, row.name);
+    assert.equal(diag.reason, row.reason, row.name);
+    if (row.diagCursor !== undefined) assert.equal(diag.cursorTop, row.diagCursor, row.name);
+    if (row.diagDiff !== undefined) assert.equal(diag.diff, row.diagDiff, row.name);
+    if (row.reason === 'wrap-boundary') {
+      assert.equal(diag.firstTop, 0, row.name);
+      assert.equal(diag.coordinateSpace, 'mirror-relative', row.name);
+      assert.equal(diag.rectSource, 'mirror-span', row.name);
+    }
+    if (row.text) {
+      assert.equal(JSON.stringify(fixture.ctx.runtime.snapshot()).includes(row.text), false, row.name);
+    }
+  }
+});
+
+test('contenteditable prompt history entry follows the wrapped-line behavior table', () => {
+  const long = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const rows = [
+    {
+      name: 'display first line without wrapping', text: 'short draft',
+      cursorRects: [rectStub(10, 20)], firstTop: 10,
+      expect: true, result: 'first-line', reason: null
+    },
+    {
+      name: 'display first line with wrapping', text: long,
+      cursorRects: [rectStub(10, 20)], firstTop: 10,
+      expect: true, result: 'first-line', reason: null
+    },
+    {
+      name: 'start of visual second line', text: long,
+      cursorRects: [rectStub(10, 20), rectStub(30, 20)], firstTop: 10,
+      expect: false, result: 'not-first-line', reason: 'wrap-boundary',
+      rectIndex: 1, diagCursor: 20, diagDiff: 20
+    },
+    {
+      name: 'middle of visual second line', text: long,
+      cursorRects: [rectStub(30, 20)], firstTop: 10,
+      expect: false, result: 'not-first-line', reason: null
+    },
+    {
+      name: 'end of visual second line', text: long,
+      cursorRects: [rectStub(30, 20)], firstTop: 10,
+      expect: false, result: 'not-first-line', reason: null
+    },
+    {
+      name: 'logical second line', text: 'line one\nline two',
+      cursorRects: [rectStub(30, 20)], firstTop: 10,
+      expect: false, result: 'not-first-line', reason: null
+    },
+    {
+      name: 'empty body', text: '',
+      cursorRects: [], firstTop: 10,
+      expect: true, result: 'first-line', reason: 'empty-text'
+    }
+  ];
+  for (const row of rows) {
+    const fixture = setupDisplayLineCase(row);
+    const event = keyEvent('ArrowUp', fixture.editable);
+    const entered = fixture.ctx.runtime.onPromptHistoryKeyDown(event);
+    assert.equal(entered, row.expect, row.name);
+    if (row.expect) {
+      assert.equal(fixture.editable.textContent, 'alpha', row.name + ': latest history entry is shown');
+      assert.equal(event.defaultPrevented, true, row.name);
+    } else {
+      assert.equal(fixture.editable.textContent, row.text, row.name + ': draft text is left alone');
+      assert.equal(event.defaultPrevented, false, row.name);
+    }
+    const diag = fixture.ctx.runtime.snapshot().displayLineCheck;
+    assert.equal(diag.elementType, 'contenteditable', row.name);
+    assert.equal(diag.result, row.result, row.name);
+    assert.equal(diag.reason, row.reason, row.name);
+    if (row.reason === 'wrap-boundary') {
+      assert.equal(diag.rectSource, 'client-rects', row.name);
+      assert.equal(diag.rectIndex, row.rectIndex, row.name);
+      assert.equal(diag.cursorTop, row.diagCursor, row.name);
+      assert.equal(diag.firstTop, 0, row.name);
+      assert.equal(diag.diff, row.diagDiff, row.name);
+    }
+    if (row.text) {
+      assert.equal(JSON.stringify(fixture.ctx.runtime.snapshot()).includes(row.text), false, row.name);
+    }
+  }
+});
+
+test('wrapped-line boundary preserves the draft and later first-line history recall restores it', () => {
+  const long = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const fixture = setupTextareaDisplayLineCase({
+    text: long, caret: 12, cursorTop: 10, firstTop: 10, probeTop: 30
+  });
+  const boundary = keyEvent('ArrowUp', fixture.area);
+  assert.equal(fixture.ctx.runtime.onPromptHistoryKeyDown(boundary), false);
+  assert.equal(boundary.defaultPrevented, false);
+  assert.equal(fixture.area.value, long);
+  assert.equal(fixture.ctx.runtime.runtime.promptNav, null);
+  assert.equal(fixture.ctx.runtime.runtime.promptDraftStash, null);
+  assert.equal(fixture.ctx.runtime.runtime.promptHistoryEntries.length, 1);
+
+  fixture.area.selectionStart = 2;
+  fixture.area.selectionEnd = 2;
+  fixture.doc.__mirrorConfig.probeTop = 10;
+  const entry = keyEvent('ArrowUp', fixture.area);
+  assert.equal(fixture.ctx.runtime.onPromptHistoryKeyDown(entry), true);
+  assert.equal(fixture.area.value, 'alpha');
+  assert.equal(fixture.ctx.runtime.runtime.promptNav.draft, long);
+  const escape = keyEvent('Escape', fixture.area);
+  assert.equal(fixture.ctx.runtime.onPromptHistoryKeyDown(escape), true);
+  assert.equal(fixture.area.value, long, 'Escape restores the preserved draft');
+  assert.equal(fixture.ctx.runtime.runtime.promptNav, null);
 });
