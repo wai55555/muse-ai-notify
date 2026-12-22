@@ -29,22 +29,11 @@ The extension UI follows the browser language (Japanese or English).
 
 This extension is not affiliated with Meta or muse.ai.
 
-## What's new in 1.1.0
+## What's new in 1.3.8
 
-- Optional automatic approval for eligible requests, with a risk confirmation and default OFF.
-- Scope choice: network only, or all non-payment types.
-- Purple toolbar badge, `A` marker, and popup banner while automatic approval is on.
-- A 60-second per-run limit; remaining approvals are deferred to the next scan.
-- Share pages under `/s/` are excluded from monitoring.
-- Stale running markers and duplicate stalled notifications are fixed.
-
-## What's new in 1.2.0
-
-- Prompt history is on by default: press ↑ / ↓ in the composer to recall earlier prompts from the same chat (up to 50, tab memory only). Turn it off in the popup at any time.
-
-## What's new in 1.3.0
-
-- List continuation: Shift+Enter inserts the next Markdown list marker in the composer (on by default; turn it off in the popup).
+- Fix the composer scroll jump during list continuation whole-text replacement.
+- Follow the caret line so it stays visible when inserting a newline near the composer height limit.
+- Fix prompt history being entered when pressing ↑ at the start of a wrapped second display line.
 
 ## What's new in 1.3.6
 
@@ -53,6 +42,23 @@ This extension is not affiliated with Meta or muse.ai.
 - Recovery after long-running or idle startup: the content script is reinjected without reloading the tab, and stale list continuation verification is safely abandoned.
 - Empty-item handling: a list marker you placed as a list start is kept and a newline is inserted; an empty item after a non-empty item in the same list exits the list by removing the marker.
 - Prompt history and list continuation keep all draft and history text on the page; nothing is stored or sent.
+
+## What's new in 1.3.0
+
+- List continuation: Shift+Enter inserts the next Markdown list marker in the composer (on by default; turn it off in the popup).
+
+## What's new in 1.2.0
+
+- Prompt history is on by default: press ↑ / ↓ in the composer to recall earlier prompts from the same chat (up to 50, tab memory only). Turn it off in the popup at any time.
+
+## What's new in 1.1.0
+
+- Optional automatic approval for eligible requests, with a risk confirmation and default OFF.
+- Scope choice: network only, or all non-payment types.
+- Purple toolbar badge, `A` marker, and popup banner while automatic approval is on.
+- A 60-second per-run limit; remaining approvals are deferred to the next scan.
+- Share pages under `/s/` are excluded from monitoring.
+- Stale running markers and duplicate stalled notifications are fixed.
 
 ## Category
 
