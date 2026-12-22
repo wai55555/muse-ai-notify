@@ -9,7 +9,7 @@ file). Both languages say the same thing.
 
 ### What the extension does
 
-Muse Notify (Unofficial) v1.3.6 adds completion notifications and a sidebar status view to
+Muse Notify (Unofficial) v1.3.8 adds completion notifications and a sidebar status view to
 muse.ai. It observes the muse.ai tab the user already has open and reports reply completion,
 approval requests, and background-task completion through local sound, desktop notifications,
 a toolbar badge, and a sidebar marker. Automatic approval is off by default; when explicitly
@@ -17,10 +17,13 @@ enabled it submits eligible approval decisions through the page's existing conne
 Prompt history and list continuation are on by default (both can be turned off in the popup).
 Pressing ↑ / ↓ in the composer recalls an earlier prompt from the same chat (up to 50 entries);
 that history is kept only in tab memory — never stored, sent, or included in diagnostics.
-Shift+Enter inserts the next Markdown list marker; on an empty item it exits the list only
-when the previous line is a non-empty item of the same list, and otherwise keeps the marker
-and inserts a newline. No draft or history text leaves the page, and nothing is sent on the
-user's behalf.
+Entry is limited to the first display line with a collapsed selection; pressing ↑ at the
+start of a wrapped second line leaves the draft unchanged. Shift+Enter inserts the next
+Markdown list marker; on an empty item it exits the list only when the previous line is a
+non-empty item of the same list, and otherwise keeps the marker and inserts a newline.
+Whole-text replacement preserves the composer scroll position and keeps the caret line
+visible near the height limit. No draft or history text leaves the page, and nothing is
+sent on the user's behalf.
 
 The extension is **not affiliated with Meta or muse.ai**.
 
@@ -51,12 +54,15 @@ With a signed-in account:
    "Phase 0 probe" reports provider/approval/task keys with values masked.
 6. Prompt history (v1.2, on by default): send a couple of prompts in a chat, then press ↑ at
    the start of the composer to recall the previous one; ↓ past the newest entry restores
-   your draft. Nothing is sent automatically, and reloading the tab clears the history.
-7. List continuation (v1.3.6, on by default): type `- item` and press Shift+Enter; `- ` is
+   your draft. Entry happens only on the first display line with a collapsed caret; at the
+   start of a wrapped second line ↑ leaves the draft unchanged. Nothing is sent
+   automatically, and reloading the tab clears the history.
+7. List continuation (v1.3.8, on by default): type `- item` and press Shift+Enter; `- ` is
    inserted on the next line. Pressing Shift+Enter on an empty item removes the marker only
    when the previous line is a non-empty item of the same list; a lone marker (or one after
-   plain text) keeps the marker and inserts a newline. Plain Enter still sends. The toggle
-   in the popup turns this off.
+   plain text) keeps the marker and inserts a newline. Whole-text replacement preserves the
+   composer scroll position and keeps the caret line visible near the height limit. Plain
+   Enter still sends. The toggle in the popup turns this off.
 8. Automatic approval (v1.1, default OFF): open the popup, read the risk confirmation, and
    enable it explicitly. Pick "network only" (or "all except payments"). Use "Check
    connection" to see pending/eligible counts without submitting anything. When an eligible
@@ -116,7 +122,7 @@ https://github.com/wai55555/muse-ai-notify/issues
 
 ### 拡張の目的
 
-Muse Notify (Unofficial) v1.3.6 は、muse.ai に完了通知とサイドバー状態表示を追加します。
+Muse Notify (Unofficial) v1.3.8 は、muse.ai に完了通知とサイドバー状態表示を追加します。
 ユーザーが既に開いている muse.ai のタブを観測し、返信完了・承認リクエスト・
 背景作業の完了を、ローカルの音・デスクトップ通知・ツールバーバッジ・サイドバーのマーカーで
 知らせます。
@@ -144,15 +150,17 @@ popup は検出異常（`selector-missing`）を表示し、バッジが「!」�
 5. 自己診断: popup の「状態と自己診断」で health・再生試行・抑制理由を確認。
    「診断情報をコピー」はマスク済みの出力を返し、「Phase 0 プローブ」は Provider・承認・
    タスクのキーを値なしで表示します。
-6. プロンプト履歴（既定 ON）: チャットでプロンプトを数件送った後、入力欄の先頭で
+6. プロンプト履歴（v1.2・既定 ON）: チャットでプロンプトを数件送った後、入力欄の先頭で
    ↑ を押すと直前のプロンプトが呼び出され、最新より先で ↓ すると下書きが復元されます。
-   自動で送信されることはなく、タブの再読み込みで履歴は消えます。popup のトグルで
-   無効化できます。
-7. リスト継続（v1.3.6・既定 ON）: `- 項目` と入力して Shift+Enter を押すと次行に `- ` が
+   履歴へ入るのは表示1行目でカーソルが collapsed のときだけです。折り返し表示の2行目
+   先頭で ↑ を押した場合は履歴へ入らず、下書きはそのまま残ります。自動で送信される
+   ことはなく、タブの再読み込みで履歴は消えます。popup のトグルで無効化できます。
+7. リスト継続（v1.3.8・既定 ON）: `- 項目` と入力して Shift+Enter を押すと次行に `- ` が
    入ります。空項目で Shift+Enter を押したとき、マーカーが消えてリスト終了になるのは
    直前の行が本文のある同じリストの項目である場合だけで、単独のマーカーや前文の後の
-   マーカーは残したまま改行だけが入ります。Enter 単独は従来どおり送信です。popup の
-   トグルで無効化できます。
+   マーカーは残したまま改行だけが入ります。全文置換でも入力欄のスクロール位置を保持し、
+   高さ上限付近でもカーソル行が見える位置へ追従します。Enter 単独は従来どおり送信です。
+   popup のトグルで無効化できます。
 8. 自動承認（v1.1・既定 OFF）: popup でリスク確認を読み、明示的に有効化します。
    「ネットワークのみ」または「決済を除くすべて」を選び、「接続確認」で保留・対象件数を
    確認できます（何も送信しません）。対象の承認が出るとページの既存接続で自動承認され、
