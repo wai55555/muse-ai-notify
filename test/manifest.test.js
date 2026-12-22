@@ -206,8 +206,8 @@ test('manifest strings are localized for English and Japanese (_locales)', () =>
   assert.match(messagesByLocale.ja.extName.message, /非公式/);
 });
 
-test('v1.3.7 version and third-party attribution are present', () => {
-  assert.equal(manifest.version, '1.3.7');
+test('v1.3.8 version and third-party attribution are present', () => {
+  assert.equal(manifest.version, '1.3.8');
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.version, manifest.version);
   const notices = fs.readFileSync(path.join(ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');

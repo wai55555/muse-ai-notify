@@ -2045,18 +2045,54 @@
       return out;
     }
 
-    function rangeRectInfo(range) {
+    function rangeRectInfo(range, options) {
       if (!range) return null;
+      const opts = options || {};
       try {
         if (typeof range.getClientRects === 'function') {
           const rects = range.getClientRects();
           if (rects && rects.length > 0) {
-            const rect = rects[0];
-            const top = typeof rect.top === 'number' ? rect.top : NaN;
-            const height = typeof rect.height === 'number' ? rect.height : null;
-            if (!isFinite(top)) return null;
-            if (typeof rect.height === 'number' && rect.height <= 0) return null;
-            return { top, height, source: 'client-rects', index: 0 };
+            const candidates = [];
+            for (let i = 0; i < rects.length; i += 1) {
+              const rect = rects[i];
+              if (!rect) continue;
+              const top = typeof rect.top === 'number' ? rect.top : NaN;
+              const height = typeof rect.height === 'number' ? rect.height : null;
+              if (!isFinite(top)) continue;
+              if (height !== null && height <= 0) continue;
+              candidates.push({ top, height, index: i });
+            }
+            if (candidates.length === 0) return null;
+            let chosen = candidates[0];
+            let wrapBoundary = false;
+            if (opts.wrapBoundarySafe && candidates.length > 1) {
+              const threshold = typeof opts.wrapBoundaryThreshold === 'number'
+                && isFinite(opts.wrapBoundaryThreshold) && opts.wrapBoundaryThreshold > 0
+                ? opts.wrapBoundaryThreshold : null;
+              if (threshold !== null) {
+                let minTop = candidates[0].top;
+                let maxTop = candidates[0].top;
+                let maxCandidate = candidates[0];
+                for (const candidate of candidates) {
+                  if (candidate.top < minTop) minTop = candidate.top;
+                  if (candidate.top > maxTop) {
+                    maxTop = candidate.top;
+                    maxCandidate = candidate;
+                  }
+                }
+                if (maxTop - minTop >= threshold) {
+                  wrapBoundary = true;
+                  chosen = maxCandidate;
+                }
+              }
+            }
+            return {
+              top: chosen.top,
+              height: chosen.height,
+              source: 'client-rects',
+              index: chosen.index,
+              wrapBoundary
+            };
           }
         }
         if (typeof range.getBoundingClientRect === 'function') {
@@ -2066,7 +2102,7 @@
           const height = typeof rect.height === 'number' ? rect.height : null;
           if (!isFinite(top)) return null;
           if (typeof rect.height === 'number' && rect.height <= 0) return null;
-          return { top, height, source: 'bounding-rect', index: null };
+          return { top, height, source: 'bounding-rect', index: null, wrapBoundary: false };
         }
       } catch (err) {
         return null;
@@ -2112,7 +2148,11 @@
         if (range.startContainer && range.startContainer !== el && !isDescendantOf(range.startContainer, el)) {
           return { info: null, reason: 'range-outside' };
         }
-        const info = rangeRectInfo(range);
+        const lineHeight = lineHeightOf(el, computedStyleOf(el));
+        const info = rangeRectInfo(range, {
+          wrapBoundarySafe: true,
+          wrapBoundaryThreshold: lineHeight !== null ? lineHeight * 0.5 : null
+        });
         if (!info) return { info: null, reason: 'no-caret-rect' };
         return { info, reason: null };
       } catch (err) {
@@ -2252,6 +2292,14 @@
           }))
         };
       }
+      if (caret.info.wrapBoundary) {
+        return {
+          first: false,
+          diag: recordDisplayLineCheck(Object.assign({}, diagBase, {
+            diff, result: 'not-first-line', reason: 'wrap-boundary'
+          }))
+        };
+      }
       if (diff < -lineHeight * 0.5) {
         return {
           first: false,
@@ -2328,6 +2376,26 @@
       if (!target.wordWrap) target.wordWrap = 'break-word';
       if (!target.overflowWrap) target.overflowWrap = 'break-word';
       return true;
+    }
+
+    function textUnitAt(text, index) {
+      if (!text || index < 0 || index >= text.length) return '';
+      try {
+        if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+          const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+          const iterator = segmenter.segment(text.slice(index))[Symbol.iterator]();
+          const first = iterator.next();
+          if (!first.done && first.value && typeof first.value.segment === 'string'
+            && first.value.segment.length > 0) {
+            return first.value.segment;
+          }
+        }
+      } catch (err) { /* fallback to code point */ }
+      try {
+        const codePoint = text.codePointAt(index);
+        if (typeof codePoint === 'number' && isFinite(codePoint)) return String.fromCodePoint(codePoint);
+      } catch (err) { /* ignore */ }
+      return text.charAt(index);
     }
 
     function evaluateTextareaDisplayLine(el, text, caret) {
@@ -2414,6 +2482,63 @@
           if (cursorTop !== null) cursorTop -= mirrorOrigin;
           if (firstTop !== null) firstTop -= mirrorOrigin;
         }
+        let wrapBoundary = false;
+        if (rectSource === 'mirror-span' && mirrorOrigin !== null && cursorTop !== null
+          && firstTop !== null && lineHeight !== null && caret < text.length) {
+          const nextUnit = textUnitAt(text, caret);
+          const nextChar = nextUnit.charAt(0);
+          const markerDiff = cursorTop - firstTop;
+          if (nextUnit.length > 0 && nextChar !== '\n' && nextChar !== '\r'
+            && markerDiff < lineHeight * 0.5) {
+            try {
+              const beforeProbe = text.slice(0, caret);
+              const afterProbe = text.slice(caret + nextUnit.length);
+              mirror.textContent = '';
+              if (beforeProbe && typeof doc.createTextNode === 'function'
+                && typeof mirror.appendChild === 'function') {
+                mirror.appendChild(doc.createTextNode(beforeProbe));
+              }
+              const probe = doc.createElement('span');
+              if (probe && typeof mirror.appendChild === 'function') {
+                probe.textContent = nextUnit;
+                mirror.appendChild(probe);
+                if (afterProbe && typeof doc.createTextNode === 'function') {
+                  mirror.appendChild(doc.createTextNode(afterProbe));
+                }
+                if (typeof probe.getBoundingClientRect === 'function') {
+                  const probeRect = probe.getBoundingClientRect();
+                  const probeTopValid = probeRect && typeof probeRect.top === 'number'
+                    && isFinite(probeRect.top);
+                  const probeHeightValid = probeRect && typeof probeRect.height === 'number'
+                    && isFinite(probeRect.height) && probeRect.height > 0;
+                  let fullMirrorRect = null;
+                  if (typeof mirror.getBoundingClientRect === 'function') {
+                    fullMirrorRect = mirror.getBoundingClientRect();
+                  }
+                  let probeInsideMirror = true;
+                  if (probeTopValid && probeHeightValid && fullMirrorRect
+                    && typeof fullMirrorRect.top === 'number' && isFinite(fullMirrorRect.top)
+                    && typeof fullMirrorRect.height === 'number' && isFinite(fullMirrorRect.height)
+                    && fullMirrorRect.height > 0) {
+                    if (probeRect.top < fullMirrorRect.top - 1
+                      || probeRect.top > fullMirrorRect.top + fullMirrorRect.height + 1) {
+                      probeInsideMirror = false;
+                    }
+                  }
+                  if (probeTopValid && probeHeightValid && probeInsideMirror) {
+                    const probeTopRelative = probeRect.top - mirrorOrigin;
+                    const probeDiff = probeTopRelative - firstTop;
+                    if (probeDiff >= lineHeight * 0.5 && probeDiff > markerDiff + 0.5) {
+                      wrapBoundary = true;
+                      cursorTop = probeTopRelative;
+                      cursorHeight = probeRect.height;
+                    }
+                  }
+                }
+              }
+            } catch (err) { /* keep marker measurement */ }
+          }
+        }
         let mirrorWidth = null;
         try {
           const rawWidth = mirror.style && mirror.style.width ? parseFloat(mirror.style.width) : NaN;
@@ -2473,6 +2598,14 @@
             first: false,
             diag: recordDisplayLineCheck(Object.assign({}, diagBase, {
               diff: null, result: 'unknown', reason: 'bad-diff'
+            }))
+          };
+        }
+        if (wrapBoundary) {
+          return {
+            first: false,
+            diag: recordDisplayLineCheck(Object.assign({}, diagBase, {
+              diff, result: 'not-first-line', reason: 'wrap-boundary'
             }))
           };
         }
@@ -2551,6 +2684,27 @@
         if (event && typeof event.preventDefault === 'function') event.preventDefault();
         if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
       } catch (err) { /* ignore */ }
+    }
+
+    function isPromptSelectionCollapsed(el) {
+      try {
+        const tag = (el && el.tagName) || '';
+        if (tag === 'TEXTAREA' || tag === 'INPUT') {
+          if (typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number'
+            && el.selectionStart !== el.selectionEnd) {
+            return false;
+          }
+          return true;
+        }
+        const selection = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
+        if (!selection || !selection.rangeCount) return true;
+        if (typeof selection.isCollapsed === 'boolean' && !selection.isCollapsed) return false;
+        const range = selection.getRangeAt(0);
+        if (range && range.collapsed === false) return false;
+        return true;
+      } catch (err) {
+        return true;
+      }
     }
 
     function onPromptHistoryKeyDown(event) {
@@ -2649,6 +2803,7 @@
       const entries = runtime.promptHistoryEntries;
       if (entries.length === 0) return false;
       if (hasComposerAttachments(found.root)) return false;
+      if (!isPromptSelectionCollapsed(editable)) return false;
       if (!isFirstLine(editable)) return false;
       const current = readEditableText(editable);
       let draft = current;
