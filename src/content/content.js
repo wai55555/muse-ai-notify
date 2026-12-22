@@ -2066,19 +2066,24 @@
             let chosen = candidates[0];
             let wrapBoundary = false;
             if (opts.wrapBoundarySafe && candidates.length > 1) {
-              let minTop = candidates[0].top;
-              let maxTop = candidates[0].top;
-              let maxCandidate = candidates[0];
-              for (const candidate of candidates) {
-                if (candidate.top < minTop) minTop = candidate.top;
-                if (candidate.top > maxTop) {
-                  maxTop = candidate.top;
-                  maxCandidate = candidate;
+              const threshold = typeof opts.wrapBoundaryThreshold === 'number'
+                && isFinite(opts.wrapBoundaryThreshold) && opts.wrapBoundaryThreshold > 0
+                ? opts.wrapBoundaryThreshold : null;
+              if (threshold !== null) {
+                let minTop = candidates[0].top;
+                let maxTop = candidates[0].top;
+                let maxCandidate = candidates[0];
+                for (const candidate of candidates) {
+                  if (candidate.top < minTop) minTop = candidate.top;
+                  if (candidate.top > maxTop) {
+                    maxTop = candidate.top;
+                    maxCandidate = candidate;
+                  }
                 }
-              }
-              if (maxTop - minTop > 0.5) {
-                wrapBoundary = true;
-                chosen = maxCandidate;
+                if (maxTop - minTop >= threshold) {
+                  wrapBoundary = true;
+                  chosen = maxCandidate;
+                }
               }
             }
             return {
@@ -2143,7 +2148,11 @@
         if (range.startContainer && range.startContainer !== el && !isDescendantOf(range.startContainer, el)) {
           return { info: null, reason: 'range-outside' };
         }
-        const info = rangeRectInfo(range, { wrapBoundarySafe: true });
+        const lineHeight = lineHeightOf(el, computedStyleOf(el));
+        const info = rangeRectInfo(range, {
+          wrapBoundarySafe: true,
+          wrapBoundaryThreshold: lineHeight !== null ? lineHeight * 0.5 : null
+        });
         if (!info) return { info: null, reason: 'no-caret-rect' };
         return { info, reason: null };
       } catch (err) {
@@ -2369,6 +2378,26 @@
       return true;
     }
 
+    function textUnitAt(text, index) {
+      if (!text || index < 0 || index >= text.length) return '';
+      try {
+        if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+          const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+          const iterator = segmenter.segment(text.slice(index))[Symbol.iterator]();
+          const first = iterator.next();
+          if (!first.done && first.value && typeof first.value.segment === 'string'
+            && first.value.segment.length > 0) {
+            return first.value.segment;
+          }
+        }
+      } catch (err) { /* fallback to code point */ }
+      try {
+        const codePoint = text.codePointAt(index);
+        if (typeof codePoint === 'number' && isFinite(codePoint)) return String.fromCodePoint(codePoint);
+      } catch (err) { /* ignore */ }
+      return text.charAt(index);
+    }
+
     function evaluateTextareaDisplayLine(el, text, caret) {
       const style = computedStyleOf(el);
       if (!style) {
@@ -2456,12 +2485,14 @@
         let wrapBoundary = false;
         if (rectSource === 'mirror-span' && mirrorOrigin !== null && cursorTop !== null
           && firstTop !== null && lineHeight !== null && caret < text.length) {
-          const nextChar = text.charAt(caret);
+          const nextUnit = textUnitAt(text, caret);
+          const nextChar = nextUnit.charAt(0);
           const markerDiff = cursorTop - firstTop;
-          if (nextChar !== '\n' && nextChar !== '\r' && markerDiff < lineHeight * 0.5) {
+          if (nextUnit.length > 0 && nextChar !== '\n' && nextChar !== '\r'
+            && markerDiff < lineHeight * 0.5) {
             try {
               const beforeProbe = text.slice(0, caret);
-              const afterProbe = text.slice(caret + 1);
+              const afterProbe = text.slice(caret + nextUnit.length);
               mirror.textContent = '';
               if (beforeProbe && typeof doc.createTextNode === 'function'
                 && typeof mirror.appendChild === 'function') {
@@ -2469,7 +2500,7 @@
               }
               const probe = doc.createElement('span');
               if (probe && typeof mirror.appendChild === 'function') {
-                probe.textContent = nextChar;
+                probe.textContent = nextUnit;
                 mirror.appendChild(probe);
                 if (afterProbe && typeof doc.createTextNode === 'function') {
                   mirror.appendChild(doc.createTextNode(afterProbe));
@@ -2655,6 +2686,27 @@
       } catch (err) { /* ignore */ }
     }
 
+    function isPromptSelectionCollapsed(el) {
+      try {
+        const tag = (el && el.tagName) || '';
+        if (tag === 'TEXTAREA' || tag === 'INPUT') {
+          if (typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number'
+            && el.selectionStart !== el.selectionEnd) {
+            return false;
+          }
+          return true;
+        }
+        const selection = win && typeof win.getSelection === 'function' ? win.getSelection() : null;
+        if (!selection || !selection.rangeCount) return true;
+        if (typeof selection.isCollapsed === 'boolean' && !selection.isCollapsed) return false;
+        const range = selection.getRangeAt(0);
+        if (range && range.collapsed === false) return false;
+        return true;
+      } catch (err) {
+        return true;
+      }
+    }
+
     function onPromptHistoryKeyDown(event) {
       if (!ensureActive()) return false;
       const navKeys = ['Home', 'End', 'PageUp', 'PageDown'];
@@ -2751,6 +2803,7 @@
       const entries = runtime.promptHistoryEntries;
       if (entries.length === 0) return false;
       if (hasComposerAttachments(found.root)) return false;
+      if (!isPromptSelectionCollapsed(editable)) return false;
       if (!isFirstLine(editable)) return false;
       const current = readEditableText(editable);
       let draft = current;
