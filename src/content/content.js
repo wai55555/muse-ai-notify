@@ -1188,11 +1188,13 @@
     }
 
     function cleanPromptHistoryText(text) {
-      // User bubbles carry a speaker label such as "自分:" / "You:" before the
-      // body. Drop exactly one leading label so recalls start with the prompt.
+      // User bubbles carry a speaker label such as "ユーザーメッセージ:" / "自分:" /
+      // "You:" before the body. Drop exactly one leading label so recalls start
+      // with the prompt.
+      const label = '(?:ユーザーメッセージ|User message|自分|You|Me)';
       return String(text || '')
-        .replace(/^(?:自分|You|Me)\s*[:：]\s*/, '')
-        .replace(/^(?:自分|You|Me)\s*\n\s*/, '')
+        .replace(new RegExp('^' + label + '\\s*[:：]\\s*', 'i'), '')
+        .replace(new RegExp('^' + label + '\\s*\\n\\s*', 'i'), '')
         .trim();
     }
 

@@ -754,6 +754,43 @@ test('prompt history strips speaker labels and resets on conversation change', (
   assert.deepEqual(historyTexts(ctx), []);
 });
 
+test('prompt history strips one leading user message speaker label', () => {
+  const cases = [
+    { text: 'ユーザーメッセージ: abc', expect: 'abc' },
+    { text: 'ユーザーメッセージ：abc', expect: 'abc' },
+    { text: 'ユーザーメッセージ\nabc', expect: 'abc' },
+    { text: 'User message: abc', expect: 'abc' },
+    { text: '自分: abc', expect: 'abc' },
+    { text: 'abc', expect: 'abc' },
+    { text: 'ユーザーメッセージ: ユーザーメッセージ: abc', expect: 'ユーザーメッセージ: abc' }
+  ];
+  for (const row of cases) {
+    const doc = buildMuseDom({
+      messages: [{ id: 'u1', role: 'user', text: row.text }]
+    });
+    const ctx = loadContent(doc);
+    ctx.runtime.setPromptHistoryEnabled(true);
+    const snap = ctx.runtime.snapshot();
+    assert.deepEqual(historyTexts(ctx), [row.expect], row.text);
+    assert.equal(JSON.stringify(snap).includes(row.text), false, row.text + ': body text is not in the snapshot');
+  }
+});
+
+test('prompt history keeps 50 entries without an initial-load cap', () => {
+  const messages = [];
+  for (let i = 0; i < 60; i += 1) {
+    messages.push({ id: 'u' + i, role: 'user', text: 'ユーザーメッセージ: prompt-' + i });
+  }
+  const doc = buildMuseDom({ messages });
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const texts = historyTexts(ctx);
+  assert.equal(texts.length, 50);
+  assert.equal(texts[0], 'prompt-10');
+  assert.equal(texts[49], 'prompt-59');
+});
+
 function userItem(id, text) {
   return h('div', {
     'data-message-item': 'true',
@@ -7310,5 +7347,45 @@ test('history entry stays available at the end of a full first line and before a
     assert.equal(fixture.area.value, 'alpha');
     assert.equal(fixture.ctx.runtime.snapshot().displayLineCheck.result, 'first-line');
     assert.equal(fixture.doc.__lastProbeAudit, null, 'a newline is not probed');
+  }
+});
+
+test('prompt history speaker label stripping follows the behavior table and preserves drafts', () => {
+  const table = [
+    { display: 'ユーザーメッセージ: abc', history: 'abc' },
+    { display: 'ユーザーメッセージ：abc', history: 'abc' },
+    { display: 'ユーザーメッセージ\nabc', history: 'abc' },
+    { display: 'User message: abc', history: 'abc' },
+    { display: '自分: abc', history: 'abc' },
+    { display: 'abc', history: 'abc' },
+    { display: 'ユーザーメッセージ: ユーザーメッセージ: abc', history: 'ユーザーメッセージ: abc' }
+  ];
+  for (const row of table) {
+    const doc = buildMuseDom({
+      messages: [
+        { id: 'u1', role: 'user', text: 'older prompt' },
+        { id: 'u2', role: 'user', text: row.display }
+      ]
+    });
+    const ctx = loadContent(doc);
+    ctx.runtime.setPromptHistoryEnabled(true);
+    ctx.runtime.snapshot();
+    assert.deepEqual(historyTexts(ctx), ['older prompt', row.history], row.display);
+
+    const area = addHistoryArea(doc, 'draft text');
+    doc.execCommand = (command, ui, value) => {
+      if (command !== 'insertText') return false;
+      area.value = value;
+      area.selectionStart = area.selectionEnd = value.length;
+      return true;
+    };
+    assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', area)), true, row.display);
+    assert.equal(area.value, row.history, row.display + ': recalled text');
+    assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', area)), true, row.display);
+    assert.equal(area.value, 'older prompt', row.display);
+    assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowDown', area)), true, row.display);
+    assert.equal(area.value, row.history, row.display);
+    assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowDown', area)), true, row.display);
+    assert.equal(area.value, 'draft text', row.display + ': draft restored');
   }
 });
