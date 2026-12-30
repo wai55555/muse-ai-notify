@@ -52,3 +52,4 @@ All tests must pass. Do not add npm dependencies without a strong reason; the te
 
 - Keep commits focused and messages in English (imperative mood).
 - Add or update tests for behavior changes.
+- Do not include internal notes or research memos in a PR.

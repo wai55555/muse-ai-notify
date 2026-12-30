@@ -44,7 +44,7 @@ Thumbs.db
 
 # Internal notes
 doc/*
-docs/repo-publication-plan.md
+docs/*.md
 
 # Generated test fixture (regenerate with `node tools/make_fixture_html.js`)
 test/fixtures/muse-page.html
