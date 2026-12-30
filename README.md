@@ -23,8 +23,7 @@ A Chrome extension (Manifest V3) that observes **muse.ai** and adds:
    waiting for you. It only uses the page's existing connection, never clicks the DOM, never
    denies, never invents a scope, and always excludes checkout/payment requests. The switch is
    off by default after installation, updates preserve the saved choice, and every enable
-   requires a risk confirmation. See
-   [the v1.1 specification](doc/muse-notify-auto-approve-v1.1-spec.md).
+   requires a risk confirmation.
 6. **Visual channels** — toolbar badge (unread count, or "!" on detection errors), tooltip,
    and a favicon dot on the attributed tab.
 7. **Settings and self-diagnostics** — per-kind sound/volume/foreground/visual/threshold/priority,
@@ -101,8 +100,6 @@ only (`chrome.storage` and IndexedDB). See [PRIVACY.md](PRIVACY.md).
   `src/shared/config.js` and `src/shared/selectors.js`. The popup's **Phase 0 probe** reports
   provider connectivity, push events, approval response keys, task RPC availability, the
   bridge route, and fiber `createdAt` coverage with masked values.
-- Decisions and their defaults: [docs/decisions.md](docs/decisions.md).
-- Requirement-by-requirement trace: [docs/requirements-traceability.md](docs/requirements-traceability.md).
 
 ## Testing
 
@@ -117,11 +114,8 @@ planning, badge, masking, selectors, content observation, service-worker glue, o
 the popup UI, manifest invariants, MAIN-world self-containment, automatic-approval decisions and
 runs, and an end-to-end pipeline.
 
-- [docs/manual-tests.md](docs/manual-tests.md) — real-device checklist mapped to the spec
-  (including the v1.1 automatic-approval items, currently unverified).
 - [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — MIT attribution for the automatic-approval
   logic adapted from Tompes/muse-auto-approve at commit 3b43ba8.
-- [docs/chrome-smoke.md](docs/chrome-smoke.md) — headless Chrome + DevTools protocol smoke run.
 
 ## Repository layout
 
@@ -135,20 +129,12 @@ src/offscreen/                sound-only offscreen document
 src/popup/                    popup UI
 test/                         fake Chrome / fake DOM harness and 416 tests
 tools/                        icon generator and fixture generator
-docs/                         design records, probes, manual tests, Web Store notes
-doc/                          the v1 specification (Japanese)
 ```
-
-Design rationale for every requirement lives in
-[docs/requirements-traceability.md](docs/requirements-traceability.md) and the
-[v1 specification](doc/muse-ai-notify-v1-spec.md) (Japanese).
 
 ## Chrome Web Store
 
-Store readiness notes, listing drafts, permission justifications, reviewer notes (English and
-Japanese), and store assets are in [docs/webstore.md](docs/webstore.md) and [`store/`](store/). The manifest name is
-**Muse Notify (Unofficial)** to avoid implying affiliation; the store checklist covers the
-remaining submission steps.
+Store listing drafts and store assets are in [`store/`](store/). The manifest name is
+**Muse Notify (Unofficial)** to avoid implying affiliation.
 
 ## 日本語（要約）
 
@@ -179,9 +165,7 @@ popup で無効化できます）、リスト継続（既定 ON）は Shift+Ente
 自動承認（既定 OFF）は有効時のみサーバ提示の decision を送ります。権限変更・会話本文の
 外部送信・タブのリロードは行いません。
 権限は `storage` / `scripting` / `alarms` / `notifications` /
-`offscreen` と `https://muse.ai/*`（共有ページ `/s/` を除く）のみです。詳細は
-[docs/requirements-traceability.md](docs/requirements-traceability.md) と仕様書
-[doc/muse-ai-notify-v1-spec.md](doc/muse-ai-notify-v1-spec.md) を参照してください。
+`offscreen` と `https://muse.ai/*`（共有ページ `/s/` を除く）のみです。
 
 インストールは `chrome://extensions` → デベロッパーモード → 「パッケージ化されていない拡張を
 読み込む」でこのリポジトリを指定します（Chrome 116 以上、ビルド不要）。

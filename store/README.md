@@ -16,7 +16,6 @@ logos.
 | `popup-settings-en.png` | 800×1300 | Raw popup capture, English UI (settings tab) |
 | `popup-approval-en.png` | 800×1300 | Raw popup capture, English UI (approval tab) |
 | `popup-failure-en.png` | 800×1300 | Raw popup capture, English UI (failure tab) |
-| `reviewer-notes.md` | — | Paste-ready reviewer notes (English and Japanese) |
 
 Screenshot 3 is an **illustration of the encoding**, not a muse.ai screenshot; it is labelled
 as such in the image.
@@ -26,7 +25,7 @@ as such in the image.
 The raw popup captures are produced by loading the unpacked extension in headless Chrome and
 using the DevTools protocol (`Extensions.loadUnpacked`, `Emulation.setDeviceMetricsOverride`,
 `Page.captureScreenshot`). The composed store images are rendered from HTML templates with
-Chrome's `--screenshot --window-size` (see `docs/chrome-smoke.md` for the CDP setup).
+Chrome's `--screenshot --window-size`.
 
 ## ZIP for the Chrome Web Store
 
@@ -36,4 +35,4 @@ Include only the runtime files:
 npm run package   # → dist/muse-notify-1.3.8.zip
 ```
 
-`test/`, `docs/`, `store/`, `tools/`, `doc/`, and `.github/` are not part of the package; `_locales/` is.
+`test/`, `docs/`, `store/`, `tools/`, and `.github/` are not part of the package; `_locales/` is.
