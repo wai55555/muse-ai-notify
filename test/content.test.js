@@ -767,7 +767,14 @@ test('prompt history strips one leading user message speaker label', () => {
     { text: 'ユーザーメッセージ\nユーザーメッセージ: body-nine', expect: 'ユーザーメッセージ: body-nine', body: 'body-nine' },
     { text: 'you: body-ten', expect: 'you: body-ten', body: 'body-ten' },
     { text: 'me: body-eleven', expect: 'me: body-eleven', body: 'body-eleven' },
-    { text: 'USER MESSAGE: body-twelve', expect: 'USER MESSAGE: body-twelve', body: 'body-twelve' }
+    { text: 'USER MESSAGE: body-twelve', expect: 'USER MESSAGE: body-twelve', body: 'body-twelve' },
+    { text: 'ユーザーメッセージ\n:body-thirteen', expect: ':body-thirteen', body: 'body-thirteen' },
+    { text: 'User message\n:body-fourteen', expect: ':body-fourteen', body: 'body-fourteen' },
+    { text: 'ユーザーメッセージ\n：body-fifteen', expect: '：body-fifteen', body: 'body-fifteen' },
+    { text: 'You\n:30 meeting', expect: ':30 meeting', body: '30 meeting' },
+    { text: '自分: You\nbody-sixteen', expect: 'You\nbody-sixteen', body: 'body-sixteen' },
+    { text: 'Me: body-seventeen', expect: 'body-seventeen', body: 'body-seventeen' },
+    { text: 'Me\nbody-eighteen', expect: 'body-eighteen', body: 'body-eighteen' }
   ];
   for (const row of cases) {
     const doc = buildMuseDom({
@@ -3513,6 +3520,32 @@ test('empty baseline mouse send matching the draft is treated as a send, not hos
   assert.equal(area.value, '', 'draft-matching sent message is recognized with an empty baseline');
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
   assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+});
+
+test('empty baseline send detection matches new speaker-labeled messages to the draft', async () => {
+  for (const label of ['ユーザーメッセージ: ', 'User message: ']) {
+    const doc = buildMuseDom({ messages: [] });
+    const ctx = loadContent(doc, { verifyDelayMs: 40 });
+    ctx.runtime.setListContinuationEnabled(true);
+    const area = addTextarea(doc, '- item');
+    stubTextareaExec(doc, area);
+    const entryEvent = shiftEnter(area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(entryEvent), true, label);
+    assert.equal(entryEvent.defaultPrevented, true, label);
+    await new Promise((resolve) => setTimeout(resolve, 8));
+    assert.equal(area.value, '- item\n- ', label);
+    ctx.runtime.runtime.listContinuationFailure = {
+      at: 1, path: 'list-exit', stage: 'sync-verify', method: 'exec-delete',
+      readbackEmpty: false, restored: false
+    };
+    area.value = '';
+    area.selectionStart = area.selectionEnd = 0;
+    doc.log.appendChild(userItem('u1', label + '- item\n- '));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(area.value, '', label + ': draft-matching sent message is recognized with an empty baseline');
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, false, label);
+    assert.equal(ctx.runtime.runtime.listContinuationFailure, null, label);
+  }
 });
 
 test('send detection survives changed existing message keys and non-increasing counts', async () => {
@@ -7365,7 +7398,14 @@ test('prompt history speaker label stripping follows the behavior table and pres
     { display: 'abc', history: 'abc' },
     { display: 'ユーザーメッセージ: ユーザーメッセージ: abc', history: 'ユーザーメッセージ: abc' },
     { display: 'ユーザーメッセージ: ユーザーメッセージ\nabc', history: 'ユーザーメッセージ\nabc' },
-    { display: 'ユーザーメッセージ\nユーザーメッセージ: abc', history: 'ユーザーメッセージ: abc' }
+    { display: 'ユーザーメッセージ\nユーザーメッセージ: abc', history: 'ユーザーメッセージ: abc' },
+    { display: 'ユーザーメッセージ\n:abc', history: ':abc' },
+    { display: 'User message\n:abc', history: ':abc' },
+    { display: 'ユーザーメッセージ\n：abc', history: '：abc' },
+    { display: 'You\n:30 meeting', history: ':30 meeting' },
+    { display: '自分: You\nabc', history: 'You\nabc' },
+    { display: 'Me: abc', history: 'abc' },
+    { display: 'Me\nabc', history: 'abc' }
   ];
   for (const row of table) {
     const doc = buildMuseDom({

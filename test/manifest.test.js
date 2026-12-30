@@ -218,6 +218,19 @@ test('v1.3.9 version and third-party attribution are present', () => {
   assert.ok(notices.includes('Permission is hereby granted'));
 });
 
+test('store listing top updates and package example match the manifest version', () => {
+  const version = manifest.version;
+  const listingEn = fs.readFileSync(path.join(ROOT, 'store/listing-en.md'), 'utf8');
+  const listingJa = fs.readFileSync(path.join(ROOT, 'store/listing-ja.md'), 'utf8');
+  const enHeadings = listingEn.split(/\r?\n/).filter((line) => line.startsWith("## What's new in "));
+  const jaHeadings = listingJa.split(/\r?\n/).filter((line) => /^## \d+\.\d+\.\d+ の更新内容$/.test(line));
+  assert.equal(enHeadings[0], `## What's new in ${version}`);
+  assert.equal(jaHeadings[0], `## ${version} の更新内容`);
+  const storeReadme = fs.readFileSync(path.join(ROOT, 'store/README.md'), 'utf8');
+  assert.ok(storeReadme.includes(`dist/muse-notify-${version}.zip`),
+    'store README package example matches the manifest version');
+});
+
 test('the v1.1 specification is tracked as received and no permissions were added', () => {
   assert.deepEqual(manifest.permissions.slice().sort(),
     ['alarms', 'notifications', 'offscreen', 'scripting', 'storage']);
