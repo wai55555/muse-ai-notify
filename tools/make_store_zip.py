@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build the Chrome Web Store ZIP (runtime files only).
 
-Includes manifest.json, src/, icons/, and _locales/. Excludes tests, docs, store assets,
-tools, and the specification. The output name follows the manifest version.
+Includes manifest.json, src/, icons/, and _locales/. Excludes tests, docs (images only),
+store assets, and tools. The output name follows the manifest version.
 """
 import json
 import sys

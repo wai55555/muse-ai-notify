@@ -219,7 +219,6 @@ test('v1.3.8 version and third-party attribution are present', () => {
 });
 
 test('the v1.1 specification is tracked as received and no permissions were added', () => {
-  assert.ok(fs.existsSync(path.join(ROOT, 'doc/muse-notify-auto-approve-v1.1-spec.md')));
   assert.deepEqual(manifest.permissions.slice().sort(),
     ['alarms', 'notifications', 'offscreen', 'scripting', 'storage']);
   assert.deepEqual(manifest.host_permissions, ['https://muse.ai/*']);

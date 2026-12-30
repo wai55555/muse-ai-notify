@@ -5,7 +5,6 @@ Muse Notify is an unofficial Chrome extension for muse.ai. Contributions are wel
 ## Project language policy
 
 - **Code, comments, JSDoc, test names, commit messages, and the README:** English.
-- **`docs/` and `doc/muse-ai-notify-v1-spec.md`:** Japanese (kept as the design record).
 - **User-facing strings:** localized in `src/shared/i18n.js` (Japanese and English). The popup
   follows the browser language (`ja*` → Japanese, otherwise English); notification copy does the
   same. `selectors.js` keeps Japanese approval vocabularies because they match the page.
@@ -37,12 +36,6 @@ node tools/make_fixture_html.js   # regenerate the Chrome smoke-test fixture
 All tests must pass. Do not add npm dependencies without a strong reason; the test harness
 (fake Chrome / fake DOM) is intentionally dependency-free.
 
-## Manual verification
-
-- `docs/manual-tests.md` — real-device checklist mapped to the specification.
-- `docs/chrome-smoke.md` — load the extension in headless Chrome via the DevTools protocol
-  and exercise the popup, reply completion, approvals, and content-script reinjection.
-
 ## Invariants (do not break)
 
 - Read-only RPC by default. The only write is the opt-in `egress.approval.decide` path
@@ -59,5 +52,4 @@ All tests must pass. Do not add npm dependencies without a strong reason; the te
 
 - Keep commits focused and messages in English (imperative mood).
 - Add or update tests for behavior changes.
-- Update `docs/requirements-traceability.md` when a requirement's implementation or evidence moves.
-- Do not include `docs/repo-publication-plan.md` or the research memo in a PR.
+- Do not include internal notes or research memos in a PR.
