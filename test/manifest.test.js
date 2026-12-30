@@ -206,8 +206,8 @@ test('manifest strings are localized for English and Japanese (_locales)', () =>
   assert.match(messagesByLocale.ja.extName.message, /非公式/);
 });
 
-test('v1.3.8 version and third-party attribution are present', () => {
-  assert.equal(manifest.version, '1.3.8');
+test('v1.3.9 version and third-party attribution are present', () => {
+  assert.equal(manifest.version, '1.3.9');
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.version, manifest.version);
   const notices = fs.readFileSync(path.join(ROOT, 'THIRD_PARTY_NOTICES.md'), 'utf8');
@@ -216,6 +216,19 @@ test('v1.3.8 version and third-party attribution are present', () => {
   assert.ok(notices.includes('3b43ba8'));
   assert.ok(notices.includes('MIT License'));
   assert.ok(notices.includes('Permission is hereby granted'));
+});
+
+test('store listing top updates and package example match the manifest version', () => {
+  const version = manifest.version;
+  const listingEn = fs.readFileSync(path.join(ROOT, 'store/listing-en.md'), 'utf8');
+  const listingJa = fs.readFileSync(path.join(ROOT, 'store/listing-ja.md'), 'utf8');
+  const enHeadings = listingEn.split(/\r?\n/).filter((line) => line.startsWith("## What's new in "));
+  const jaHeadings = listingJa.split(/\r?\n/).filter((line) => /^## \d+\.\d+\.\d+ の更新内容$/.test(line));
+  assert.equal(enHeadings[0], `## What's new in ${version}`);
+  assert.equal(jaHeadings[0], `## ${version} の更新内容`);
+  const storeReadme = fs.readFileSync(path.join(ROOT, 'store/README.md'), 'utf8');
+  assert.ok(storeReadme.includes(`dist/muse-notify-${version}.zip`),
+    'store README package example matches the manifest version');
 });
 
 test('the v1.1 specification is tracked as received and no permissions were added', () => {

@@ -754,6 +754,55 @@ test('prompt history strips speaker labels and resets on conversation change', (
   assert.deepEqual(historyTexts(ctx), []);
 });
 
+test('prompt history strips one leading user message speaker label', () => {
+  const cases = [
+    { text: 'ユーザーメッセージ: body-one', expect: 'body-one', body: 'body-one' },
+    { text: 'ユーザーメッセージ：body-two', expect: 'body-two', body: 'body-two' },
+    { text: 'ユーザーメッセージ\nbody-three', expect: 'body-three', body: 'body-three' },
+    { text: 'User message: body-four', expect: 'body-four', body: 'body-four' },
+    { text: '自分: body-five', expect: 'body-five', body: 'body-five' },
+    { text: 'body-six', expect: 'body-six', body: 'body-six' },
+    { text: 'ユーザーメッセージ: ユーザーメッセージ: body-seven', expect: 'ユーザーメッセージ: body-seven', body: 'body-seven' },
+    { text: 'ユーザーメッセージ: ユーザーメッセージ\nbody-eight', expect: 'ユーザーメッセージ\nbody-eight', body: 'body-eight' },
+    { text: 'ユーザーメッセージ\nユーザーメッセージ: body-nine', expect: 'ユーザーメッセージ: body-nine', body: 'body-nine' },
+    { text: 'you: body-ten', expect: 'you: body-ten', body: 'body-ten' },
+    { text: 'me: body-eleven', expect: 'me: body-eleven', body: 'body-eleven' },
+    { text: 'USER MESSAGE: body-twelve', expect: 'USER MESSAGE: body-twelve', body: 'body-twelve' },
+    { text: 'ユーザーメッセージ\n:body-thirteen', expect: ':body-thirteen', body: 'body-thirteen' },
+    { text: 'User message\n:body-fourteen', expect: ':body-fourteen', body: 'body-fourteen' },
+    { text: 'ユーザーメッセージ\n：body-fifteen', expect: '：body-fifteen', body: 'body-fifteen' },
+    { text: 'You\n:30 meeting', expect: ':30 meeting', body: '30 meeting' },
+    { text: '自分: You\nbody-sixteen', expect: 'You\nbody-sixteen', body: 'body-sixteen' },
+    { text: 'Me: body-seventeen', expect: 'body-seventeen', body: 'body-seventeen' },
+    { text: 'Me\nbody-eighteen', expect: 'body-eighteen', body: 'body-eighteen' }
+  ];
+  for (const row of cases) {
+    const doc = buildMuseDom({
+      messages: [{ id: 'u1', role: 'user', text: row.text }]
+    });
+    const ctx = loadContent(doc);
+    ctx.runtime.setPromptHistoryEnabled(true);
+    const snap = ctx.runtime.snapshot();
+    assert.deepEqual(historyTexts(ctx), [row.expect], row.text);
+    assert.equal(JSON.stringify(snap).includes(row.body), false, row.text + ': body text is not in the snapshot');
+  }
+});
+
+test('prompt history keeps 50 entries without an initial-load cap', () => {
+  const messages = [];
+  for (let i = 0; i < 60; i += 1) {
+    messages.push({ id: 'u' + i, role: 'user', text: 'ユーザーメッセージ: prompt-' + i });
+  }
+  const doc = buildMuseDom({ messages });
+  const ctx = loadContent(doc);
+  ctx.runtime.setPromptHistoryEnabled(true);
+  ctx.runtime.snapshot();
+  const texts = historyTexts(ctx);
+  assert.equal(texts.length, 50);
+  assert.equal(texts[0], 'prompt-10');
+  assert.equal(texts[49], 'prompt-59');
+});
+
 function userItem(id, text) {
   return h('div', {
     'data-message-item': 'true',
@@ -3471,6 +3520,32 @@ test('empty baseline mouse send matching the draft is treated as a send, not hos
   assert.equal(area.value, '', 'draft-matching sent message is recognized with an empty baseline');
   assert.equal(ctx.runtime.runtime.listContinuationDisabled, false);
   assert.equal(ctx.runtime.runtime.listContinuationFailure, null);
+});
+
+test('empty baseline send detection matches new speaker-labeled messages to the draft', async () => {
+  for (const label of ['ユーザーメッセージ: ', 'User message: ']) {
+    const doc = buildMuseDom({ messages: [] });
+    const ctx = loadContent(doc, { verifyDelayMs: 40 });
+    ctx.runtime.setListContinuationEnabled(true);
+    const area = addTextarea(doc, '- item');
+    stubTextareaExec(doc, area);
+    const entryEvent = shiftEnter(area);
+    assert.equal(ctx.runtime.onListContinuationKeyDown(entryEvent), true, label);
+    assert.equal(entryEvent.defaultPrevented, true, label);
+    await new Promise((resolve) => setTimeout(resolve, 8));
+    assert.equal(area.value, '- item\n- ', label);
+    ctx.runtime.runtime.listContinuationFailure = {
+      at: 1, path: 'list-exit', stage: 'sync-verify', method: 'exec-delete',
+      readbackEmpty: false, restored: false
+    };
+    area.value = '';
+    area.selectionStart = area.selectionEnd = 0;
+    doc.log.appendChild(userItem('u1', label + '- item\n- '));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(area.value, '', label + ': draft-matching sent message is recognized with an empty baseline');
+    assert.equal(ctx.runtime.runtime.listContinuationDisabled, false, label);
+    assert.equal(ctx.runtime.runtime.listContinuationFailure, null, label);
+  }
 });
 
 test('send detection survives changed existing message keys and non-increasing counts', async () => {
@@ -7310,5 +7385,54 @@ test('history entry stays available at the end of a full first line and before a
     assert.equal(fixture.area.value, 'alpha');
     assert.equal(fixture.ctx.runtime.snapshot().displayLineCheck.result, 'first-line');
     assert.equal(fixture.doc.__lastProbeAudit, null, 'a newline is not probed');
+  }
+});
+
+test('prompt history speaker label stripping follows the behavior table and preserves drafts', () => {
+  const table = [
+    { display: 'ユーザーメッセージ: abc', history: 'abc' },
+    { display: 'ユーザーメッセージ：abc', history: 'abc' },
+    { display: 'ユーザーメッセージ\nabc', history: 'abc' },
+    { display: 'User message: abc', history: 'abc' },
+    { display: '自分: abc', history: 'abc' },
+    { display: 'abc', history: 'abc' },
+    { display: 'ユーザーメッセージ: ユーザーメッセージ: abc', history: 'ユーザーメッセージ: abc' },
+    { display: 'ユーザーメッセージ: ユーザーメッセージ\nabc', history: 'ユーザーメッセージ\nabc' },
+    { display: 'ユーザーメッセージ\nユーザーメッセージ: abc', history: 'ユーザーメッセージ: abc' },
+    { display: 'ユーザーメッセージ\n:abc', history: ':abc' },
+    { display: 'User message\n:abc', history: ':abc' },
+    { display: 'ユーザーメッセージ\n：abc', history: '：abc' },
+    { display: 'You\n:30 meeting', history: ':30 meeting' },
+    { display: '自分: You\nabc', history: 'You\nabc' },
+    { display: 'Me: abc', history: 'abc' },
+    { display: 'Me\nabc', history: 'abc' }
+  ];
+  for (const row of table) {
+    const doc = buildMuseDom({
+      messages: [
+        { id: 'u1', role: 'user', text: 'older prompt' },
+        { id: 'u2', role: 'user', text: row.display }
+      ]
+    });
+    const ctx = loadContent(doc);
+    ctx.runtime.setPromptHistoryEnabled(true);
+    ctx.runtime.snapshot();
+    assert.deepEqual(historyTexts(ctx), ['older prompt', row.history], row.display);
+
+    const area = addHistoryArea(doc, 'draft text');
+    doc.execCommand = (command, ui, value) => {
+      if (command !== 'insertText') return false;
+      area.value = value;
+      area.selectionStart = area.selectionEnd = value.length;
+      return true;
+    };
+    assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', area)), true, row.display);
+    assert.equal(area.value, row.history, row.display + ': recalled text');
+    assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowUp', area)), true, row.display);
+    assert.equal(area.value, 'older prompt', row.display);
+    assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowDown', area)), true, row.display);
+    assert.equal(area.value, row.history, row.display);
+    assert.equal(ctx.runtime.onPromptHistoryKeyDown(keyEvent('ArrowDown', area)), true, row.display);
+    assert.equal(area.value, 'draft text', row.display + ': draft restored');
   }
 });
