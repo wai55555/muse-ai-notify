@@ -29,6 +29,10 @@ The extension UI follows the browser language (Japanese or English).
 
 This extension is not affiliated with Meta or muse.ai.
 
+## What's new in 1.3.9
+
+- Fix prompt history recall so the leading speaker label (`ユーザーメッセージ:` / `User message:`) is stripped from recalled prompts.
+
 ## What's new in 1.3.8
 
 - Fix the composer scroll jump during list continuation whole-text replacement.

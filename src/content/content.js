@@ -1193,8 +1193,7 @@
       // with the prompt.
       const label = '(?:ユーザーメッセージ|User message|自分|You|Me)';
       return String(text || '')
-        .replace(new RegExp('^' + label + '\\s*[:：]\\s*', 'i'), '')
-        .replace(new RegExp('^' + label + '\\s*\\n\\s*', 'i'), '')
+        .replace(new RegExp('^' + label + '(?:\\s*[:：]\\s*|\\s*\\n\\s*)'), '')
         .trim();
     }
 

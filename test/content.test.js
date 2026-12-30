@@ -756,13 +756,18 @@ test('prompt history strips speaker labels and resets on conversation change', (
 
 test('prompt history strips one leading user message speaker label', () => {
   const cases = [
-    { text: 'ユーザーメッセージ: abc', expect: 'abc' },
-    { text: 'ユーザーメッセージ：abc', expect: 'abc' },
-    { text: 'ユーザーメッセージ\nabc', expect: 'abc' },
-    { text: 'User message: abc', expect: 'abc' },
-    { text: '自分: abc', expect: 'abc' },
-    { text: 'abc', expect: 'abc' },
-    { text: 'ユーザーメッセージ: ユーザーメッセージ: abc', expect: 'ユーザーメッセージ: abc' }
+    { text: 'ユーザーメッセージ: body-one', expect: 'body-one', body: 'body-one' },
+    { text: 'ユーザーメッセージ：body-two', expect: 'body-two', body: 'body-two' },
+    { text: 'ユーザーメッセージ\nbody-three', expect: 'body-three', body: 'body-three' },
+    { text: 'User message: body-four', expect: 'body-four', body: 'body-four' },
+    { text: '自分: body-five', expect: 'body-five', body: 'body-five' },
+    { text: 'body-six', expect: 'body-six', body: 'body-six' },
+    { text: 'ユーザーメッセージ: ユーザーメッセージ: body-seven', expect: 'ユーザーメッセージ: body-seven', body: 'body-seven' },
+    { text: 'ユーザーメッセージ: ユーザーメッセージ\nbody-eight', expect: 'ユーザーメッセージ\nbody-eight', body: 'body-eight' },
+    { text: 'ユーザーメッセージ\nユーザーメッセージ: body-nine', expect: 'ユーザーメッセージ: body-nine', body: 'body-nine' },
+    { text: 'you: body-ten', expect: 'you: body-ten', body: 'body-ten' },
+    { text: 'me: body-eleven', expect: 'me: body-eleven', body: 'body-eleven' },
+    { text: 'USER MESSAGE: body-twelve', expect: 'USER MESSAGE: body-twelve', body: 'body-twelve' }
   ];
   for (const row of cases) {
     const doc = buildMuseDom({
@@ -772,7 +777,7 @@ test('prompt history strips one leading user message speaker label', () => {
     ctx.runtime.setPromptHistoryEnabled(true);
     const snap = ctx.runtime.snapshot();
     assert.deepEqual(historyTexts(ctx), [row.expect], row.text);
-    assert.equal(JSON.stringify(snap).includes(row.text), false, row.text + ': body text is not in the snapshot');
+    assert.equal(JSON.stringify(snap).includes(row.body), false, row.text + ': body text is not in the snapshot');
   }
 });
 
@@ -7358,7 +7363,9 @@ test('prompt history speaker label stripping follows the behavior table and pres
     { display: 'User message: abc', history: 'abc' },
     { display: '自分: abc', history: 'abc' },
     { display: 'abc', history: 'abc' },
-    { display: 'ユーザーメッセージ: ユーザーメッセージ: abc', history: 'ユーザーメッセージ: abc' }
+    { display: 'ユーザーメッセージ: ユーザーメッセージ: abc', history: 'ユーザーメッセージ: abc' },
+    { display: 'ユーザーメッセージ: ユーザーメッセージ\nabc', history: 'ユーザーメッセージ\nabc' },
+    { display: 'ユーザーメッセージ\nユーザーメッセージ: abc', history: 'ユーザーメッセージ: abc' }
   ];
   for (const row of table) {
     const doc = buildMuseDom({

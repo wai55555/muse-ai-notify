@@ -32,7 +32,7 @@ Chrome's `--screenshot --window-size`.
 Include only the runtime files:
 
 ```bash
-npm run package   # → dist/muse-notify-1.3.8.zip
+npm run package   # → dist/muse-notify-1.3.9.zip
 ```
 
 `test/`, `docs/`, `store/`, `tools/`, and `.github/` are not part of the package; `_locales/` is.
